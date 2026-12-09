@@ -86,6 +86,7 @@ Usage:
 """
 
 import argparse
+import collections
 import glob
 import copy
 import functools
@@ -100,7 +101,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-from stellargx.latent_models import HNODEStep, HybridStep, StochStep, load_latent_model, members_to_numpy, save_latent_model  # noqa: E402
+from stellargx.latent_models import HNODEOUStep, HNODEStep, HybridStep, StochStep, gamma_column, insert_geo_column, load_latent_model, members_to_numpy, save_latent_model  # noqa: E402
 from stellargx.latent_state import pca_from_torch_dict, set_sigma_inc  # noqa: E402
 from stellargx.long_rollout import acf_time  # noqa: E402
 from stellargx.stat_losses import acf_cum, acf_at_lags, fcrps, fes, truth_functionals, window_functionals  # noqa: E402
@@ -209,15 +210,18 @@ GEO_STD = None  # per-column cross-run sd of the geometry vector (set by main wh
 
 
 LS_OFF = None  # --ls-offset-sd: (dim,) sd of the per-trajectory level offset in state units (zero on the PC dims); set by fit
+LS_SCOPE = "all"  # --ls-offset-terms: "all" (every training rollout, R3) or "stage4" (only the stage-4 statistics and phys terms)
+LS_IN_S4 = False  # set while a stage-4 term rolls (stat_part tag 2, phys_loss); read by ls_offset under --ls-offset-terms stage4
 
 
 def ls_offset(B, S):
-    """Task card 2026-11-16 item 4: a random constant per training trajectory on the amplitude dims of the state, N(0, sd^2) per
-    species with sd = --ls-offset-sd log units (/ sigma_l in state units), as a centre that is wrong by that much gives the
-    stepper. The rollout starts from the shifted frames and its output is shifted back before every loss, so each target
-    keeps its physical value: the stepper has to carry the level of its start frames instead of relaxing to the centre
-    (AE2-LOG 2026-11-16: the headline keeps 0.31 / 0.15 of a start offset over 450 units). Training only (gradients on)."""
-    if LS_OFF is None or not torch.is_grad_enabled():
+    """-ae2 b9c9edf (card 2026-11-16 item 4), ported -ae3 2026-11-19 (card 11-16 third round, R3): a random constant per training
+    trajectory on the amplitude dims of the state, N(0, sd^2) per species with sd = --ls-offset-sd log units (/ sigma_l in state
+    units), as a centre wrong by that much gives the stepper. The rollout starts from the shifted frames and its output is shifted
+    back before every loss, so each target keeps its physical value. Here it covers every training rollout: the stage-4 and early
+    (stage 1-3 start) statistics terms, the transient term and the window term (all through rollout_loss / stat_loss / phys_loss).
+    Training only (gradients on)."""
+    if LS_OFF is None or not torch.is_grad_enabled() or (LS_SCOPE == "stage4" and not LS_IN_S4):
         return None
     return LS_OFF.to(S.device, S.dtype)[None] * torch.randn(B, S.shape[1], device=S.device, dtype=S.dtype)
 
@@ -255,6 +259,27 @@ def rollout_loss(model, S, G, st, H, M, det, lam_es, lam_t, eps_fn=None, return_
     loss = crps + lam_es * es + lam_t * temp
     terms = dict(crps=crps.item(), es=es.item(), temp=temp.item())
     return (loss, terms, traj) if return_traj else (loss, terms)
+
+
+def growth_loss(traj, true, m2, n_min, col, s0):
+    """-hnode-ae3 growth term (user 2026-11-01 "A + B"): per transient window, the least-squares slope of state column col (the ion
+    log scale, ln RMS up to sigma_l) over its stage-2 target frames m2 (B, H), for every member and for the truth, as gate 5
+    measures growth (stage_score.py: slope of ln RMS of the ion field over the linear phase). Loss: mean |s_member - s_true| /
+    (|s_true| + s0) over windows with >= n_min stage-2 frames. Returns (loss, mean member / truth slope ratio) or (None, None)."""
+    m = m2.to(traj.dtype)
+    n = m.sum(1)
+    ok = n >= n_min
+    if not bool(ok.any()):
+        return None, None
+    t = torch.arange(true.shape[1], device=traj.device, dtype=traj.dtype)
+    tb = (m * t).sum(1) / n.clamp(min=1)
+    dtc = (t[None] - tb[:, None]) * m  # centred time on the stage-2 frames, 0 elsewhere
+    den = dtc.square().sum(1).clamp(min=1e-6)
+    s_t = (dtc * true[..., col]).sum(1) / den  # (B,)
+    s_m = (dtc[:, None] * traj[..., col]).sum(-1) / den[:, None]  # (B, M)
+    rel = (s_m - s_t[:, None]).abs() / (s_t.abs()[:, None] + s0)
+    ratio = (s_m.mean(1) / s_t.clamp(min=s0))[ok].mean().item()
+    return rel[ok].mean(), ratio
 
 
 def zeros_eps(k, shape, device=None, dtype=torch.float32):
@@ -486,7 +511,7 @@ def _proxy_targets(d, S, ts, lags, win, q_lam=10.0):
 
 def stat_loss(model, S, G, st, steps, M, burn, tg, eps_fn=None, w_dim=None, w_trend=0.0, w_q=0.0, w_mean=None, tbptt=0,
               w_trend_ls=0.0, n_ls=0, trend_win=0, w_spread=0.0, w_decorr=0.0, w_corr=0.0, w_acf_dim=False, w_corr_q=0.0,
-              w_q_acf=0.0, run_of=None, w_q_tau=0.0, tau_lag=0):
+              w_q_acf=0.0, run_of=None, w_q_tau=0.0, tau_lag=0, w_std=1.0, w_acf=1.0, w_q_std=1.0, w_late=0.0):
     """Long free rollouts (PROB-PLAN.md E2b branch 'latent drifts'): from starts st (frame t0-1), M members,
     `steps` steps with full autograd; after `burn` steps the pooled per-dimension mean and std over
     (starts, members, steps) and the per-member autocorrelation at tg['lags'] are matched to the train
@@ -500,7 +525,7 @@ def stat_loss(model, S, G, st, steps, M, burn, tg, eps_fn=None, w_dim=None, w_tr
         traj = model.rollout(S[idx], S[idx + 1], steps, M, geo=geo, eps_fn=eps_fn, detach_every=tbptt)[:, :, burn:]  # (B, M, N, dim)
     kw = dict(w_dim=w_dim, w_trend=w_trend, w_q=w_q, w_mean=w_mean, w_trend_ls=w_trend_ls, n_ls=n_ls, trend_win=trend_win,
               w_spread=w_spread, w_decorr=w_decorr, w_corr=w_corr, w_acf_dim=w_acf_dim, w_corr_q=w_corr_q, w_q_acf=w_q_acf,
-              w_q_tau=w_q_tau, tau_lag=tau_lag)
+              w_q_tau=w_q_tau, tau_lag=tau_lag, w_std=w_std, w_acf=w_acf, w_q_std=w_q_std, w_late=w_late)
     if not tg.get("per_run"):
         return _stat_terms(traj, M, tg, **kw)
     runs = np.asarray(run_of)[np.asarray(st)] if run_of is not None else np.zeros(len(st), np.int64)
@@ -524,12 +549,15 @@ def stat_loss(model, S, G, st, steps, M, burn, tg, eps_fn=None, w_dim=None, w_tr
 
 
 def _stat_terms(traj, M, tg, w_dim=None, w_trend=0.0, w_q=0.0, w_mean=None, w_trend_ls=0.0, n_ls=0, trend_win=0,
-                w_spread=0.0, w_decorr=0.0, w_corr=0.0, w_acf_dim=False, w_corr_q=0.0, w_q_acf=0.0, w_q_tau=0.0, tau_lag=0):
-    """The stat-term body on rolled trajectories traj (B, M, N, dim) against one set of targets tg."""
+                w_spread=0.0, w_decorr=0.0, w_corr=0.0, w_acf_dim=False, w_corr_q=0.0, w_q_acf=0.0, w_q_tau=0.0, tau_lag=0,
+                w_std=1.0, w_acf=1.0, w_q_std=1.0, w_late=0.0):
+    """The stat-term body on rolled trajectories traj (B, M, N, dim) against one set of targets tg. w_std / w_acf / w_q_std
+    (--stat-w-std / --stat-w-acf-term / --stat-q-std, default 1) scale the std, ACF and proxy-std parts: 0 / 0 / 0 leaves the
+    mean-matching parts alone (-hnode-ae3's mean-only recipe)."""
     mean_pred = traj.mean((0, 1, 2))
     std_traj = traj.std(2).mean((0, 1)) + 1e-2 * tg["std_win"]  # per-trajectory std over time (floored at 1% of the target)
     mean_term = ((mean_pred - tg["mean"]) / tg["std"]).square()
-    per_dim = (std_traj / tg["std_win"]).log().square() + (mean_term * w_mean if w_mean is not None else mean_term)
+    per_dim = w_std * (std_traj / tg["std_win"]).log().square() + (mean_term * w_mean if w_mean is not None else mean_term)
     l_mom = (per_dim * w_dim).mean() if w_dim is not None else per_dim.mean()
     acf_pred = acf_at_lags_safe(traj.transpose(-1, -2), tg["lags"]).mean((0, 1))  # (dim, n_lags)
     fin = torch.isfinite(tg["acf"]) & torch.isfinite(acf_pred)  # lags that fit the run's window and the rollout window
@@ -539,8 +567,17 @@ def _stat_terms(traj, M, tg, w_dim=None, w_trend=0.0, w_q=0.0, w_mean=None, w_tr
     else:
         l_acf = d_acf.sum() / fin.sum().clamp_min(1)
     out = dict(stat_mom=l_mom.item(), stat_acf=l_acf.item())
-    loss = l_mom + l_acf
+    loss = l_mom + w_acf * l_acf
     N = traj.shape[2]
+    if w_late > 0 and trend_win > 0:  # late-window level (-hnode-ae3, mean focus): per trajectory, the mean over its last trend_win
+        W = min(int(trend_win), N)      # steps (and its members) against the run's mean, in std units, every dim; the proxy flux too.
+        late = traj[:, :, -W:].mean((1, 2))  # (B, dim): a slow drift that the pooled mean of the window averages away shows here
+        l_late = ((late - tg["mean"]) / tg["std"]).square().mean()
+        if "q_W" in tg:
+            ql = (traj[:, :, -W:] @ tg["q_W"] + tg["q_b"]).mean((1, 2))  # (B, Nsp)
+            l_late = l_late + ((ql - tg["q_b"]) / tg["q_std"]).square().mean()
+        loss = loss + w_late * l_late
+        out["stat_late"] = l_late.item()
     if w_trend > 0:  # no drift between the two halves of the window (per trajectory, in std units)
         half = (traj[:, :, : N // 2].mean(2) - traj[:, :, N // 2 :].mean(2)) / tg["std"]
         l_tr = half.square().mean()
@@ -578,7 +615,7 @@ def _stat_terms(traj, M, tg, w_dim=None, w_trend=0.0, w_q=0.0, w_mean=None, w_tr
     if w_q > 0 and "q_W" in tg:  # ridge flux proxy: per-trajectory mean and window std of Q_hat vs the truth's
         qh = traj @ tg["q_W"] + tg["q_b"]  # (B, M, N, Nsp)
         l_q = (((qh.mean(2) - tg["q_b"]) / tg["q_std"]).square().mean()
-               + ((qh.std(2).mean((0, 1)) + 1e-2 * tg["q_std_win"]) / tg["q_std_win"]).log().square().mean())
+               + w_q_std * ((qh.std(2).mean((0, 1)) + 1e-2 * tg["q_std_win"]) / tg["q_std_win"]).log().square().mean())
         loss = loss + w_q * l_q
         out["stat_q"] = l_q.item()
     if w_q_acf > 0 and "q_acf" in tg:  # proxy-flux memory: per-member ACF of Q_hat at the stat lags vs the truth's (the
@@ -1035,6 +1072,16 @@ def build(args, dev):
             raise SystemExit("--run-match: no run matches")
     S = torch.as_tensor(d["s"], device=dev)
     G = torch.as_tensor(d["geo"], device=dev) if (d["geo"] is not None and not args.no_geo) else None
+    if getattr(args, "gamma_input", None):  # -hnode-ae3 option 2: the run's growth rate as one more conditioning column
+        if G is None:
+            raise SystemExit("--gamma-input needs the state file's geo vectors")
+        z = np.load(os.path.join(args.data, "states.npz"), allow_pickle=True)
+        col, args.gamma_mu, args.gamma_sd = gamma_column(args.gamma_input, z["run_path"])
+        by_id = np.zeros(int(max(int(np.max(z["run_index"])), int(d["run"].max()))) + 1, np.float32)
+        by_id[np.asarray(z["run_index"], np.int64)] = col
+        G = torch.cat([G, torch.as_tensor(by_id[d["run"]], device=dev)[:, None]], 1)
+        print(f"gamma input from {args.gamma_input}: {len(col)} runs, z-scored with mu {args.gamma_mu:.4f} sd {args.gamma_sd:.4f} "
+              f"({int((col == 0).sum())} without gamma -> 0); geo {G.shape[1] - 1} + 1", flush=True)
     n_geo = G.shape[1] if G is not None else 0
     return d, S, G, n_geo
 
@@ -1086,6 +1133,18 @@ def make_model(args, d, n_geo):
         model = HybridStep(dim=dim, n_eps=args.n_eps, n_geo=n_geo, drift=drift,
                            res=dict(width=args.width, hidden=args.hidden, depth=args.depth, max_step=args.max_step))
         model.res.sigma_inc.copy_(torch.as_tensor(np.asarray(d["pca"]["sigma_inc"], np.float32)))
+    elif kind == "hnode_ou":  # -hnode-ae3 AE3-NOTE-hnode-ou: drift + learned AR(1) acceleration forcing (train with --drift-lr-mult 0)
+        model = HNODEOUStep(dim=dim, n_geo=n_geo, drift=drift, init_a=args.ou_init_a, tau=args.ou_tau, amax=args.ou_amax, taumax=args.ou_taumax)
+        acc = []  # sd_a: the one-step acceleration (s_{t+1} - 2 s_t + s_{t-1}) / dt^2 (drift time units) of the training frames
+        for a, b in segments(d):
+            if d["split"][a] == "train" and b - a >= 3:
+                x = d["s"][a:b].astype(np.float64)
+                keep = np.isin(np.asarray(d["stage"])[a + 1:b - 1], args.train_stages) if args.train_stages else slice(None)
+                acc.append(((x[2:] - 2 * x[1:-1] + x[:-2]) / args.drift_dt ** 2)[keep])
+        sd_a = np.concatenate(acc).std(0)
+        model.sd_a.copy_(torch.as_tensor(sd_a, dtype=torch.float32))
+        print(f"hnode_ou: sd_a from {sum(len(x) for x in acc)} training frames: median {np.median(sd_a):.3g} [{sd_a.min():.3g}, {sd_a.max():.3g}]; "
+              f"a/sd_a {args.ou_init_a:g} (cap {args.ou_amax:g}), tau {args.ou_tau:g} frames (cap {args.ou_taumax:g})", flush=True)
     else:
         raise SystemExit(f"unknown --kind {kind}")
     if args.drift_ckpt:
@@ -1134,26 +1193,84 @@ def curriculum_H(ep, H_max, off=False):
 
 # ----------------------------------------------------------------------------------------------- fit
 
-def fit(args):
-    # --ddp (-ae2 2026-11-05, user: "let's do multi-gpu training from now on"): one process per GPU (srun -n <W>), each drawing its own
-    # batches; gradients averaged before the clip, so one optimizer step sees W x the batch of every term and an epoch has
-    # epoch_windows / (batch x W) steps (the same windows per epoch, W x fewer steps). Rank 0 evaluates, saves and logs.
+class Prof:
+    """-hnode-ae3 GPU-use plan step 1 (--profile-steps): CUDA / HIP events around named regions of the training step and the
+    epoch-end evaluation (no synchronize inside the step; the events are resolved once at the end), and the unsynchronised wall time
+    per step. Regions nest; the tag separates light / heavy steps and the evaluation."""
+
+    def __init__(self, dev):
+        self.ev, self.pend, self.wall = collections.defaultdict(list), collections.defaultdict(list), collections.defaultdict(list)
+        self.tag, self.active, self.cuda = "", False, dev.type == "cuda"
+
+    def start(self, name):
+        if self.active and self.cuda:
+            e = torch.cuda.Event(enable_timing=True)
+            e.record()
+            self.pend[name].append(e)
+
+    def stop(self, name):
+        if self.active and self.cuda and self.pend[name]:
+            e = torch.cuda.Event(enable_timing=True)
+            e.record()
+            self.ev[(self.tag, name)].append((self.pend[name].pop(), e))
+
+    def report(self):
+        torch.cuda.synchronize()
+        out = []
+        for (tag, name), lst in sorted(self.ev.items()):
+            ms = np.array([a.elapsed_time(b) for a, b in lst])
+            out.append(f"  profile {tag:5s} {name:30s} n {len(ms):6d}  median {np.median(ms):10.2f} ms  mean {ms.mean():10.2f} ms  total {ms.sum() / 1000:8.2f} s")
+        for tag, w in sorted(self.wall.items()):
+            out.append(f"  profile {tag:5s} {'wall per step (unsynchronised)':30s} n {len(w):6d}  median {1000 * np.median(w):10.2f} ms  mean {1000 * np.mean(w):10.2f} ms")
+        return out
+
+
+def dist_setup(args):
+    """-hnode-ae3 (user 2026-10-30, "use DDP ... all 8 GPUs"): one process per GPU under `srun -n8 --gpu-bind=closest`.
+    Returns (rank, world, dev). world 1 (no srun step of several tasks) is the old single-GPU path, unchanged."""
+    world = int(os.environ.get("SLURM_STEP_NUM_TASKS", 1))
+    if world == 1 or args.cpu:
+        return 0, 1, torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
+    import datetime
     import torch.distributed as dist
-    world = int(os.environ.get("SLURM_NTASKS", os.environ.get("WORLD_SIZE", 1))) if args.ddp else 1
-    rank = int(os.environ.get("SLURM_PROCID", os.environ.get("RANK", 0))) if world > 1 else 0
-    if world > 1:
-        import datetime
-        if getattr(args, "kind", "stoch_step") != "stoch_step":
-            raise SystemExit("--ddp: StochStep only (an HNODE batch skipped on a singular solve would leave the other ranks waiting)")
-        local = int(os.environ.get("SLURM_LOCALID", os.environ.get("LOCAL_RANK", 0)))
-        dev = torch.device("cuda", local % torch.cuda.device_count())
-        torch.cuda.set_device(dev)
-        dist.init_process_group("nccl", rank=rank, world_size=world, device_id=dev, timeout=datetime.timedelta(minutes=60))
-        if rank:
-            sys.stdout = open(os.devnull, "w")  # rank 0 prints the setup and the epochs
-        print(f"--ddp: {world} ranks, one GPU each; an optimizer step averages {world} batches", flush=True)
-    else:
-        dev = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
+    rank, local = int(os.environ["SLURM_PROCID"]), int(os.environ.get("SLURM_LOCALID", 0))
+    os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
+    os.environ.setdefault("MASTER_PORT", "29511")
+    dev = torch.device("cuda", 0 if torch.cuda.device_count() == 1 else local)  # --gpu-bind=closest: one visible GPU per rank
+    torch.cuda.set_device(dev)
+    dist.init_process_group("nccl", rank=rank, world_size=world, timeout=datetime.timedelta(minutes=60))  # long timeout: the epoch-end evaluation (run by every rank) and the saves sit between collectives
+    if rank:
+        sys.stdout = open(os.devnull, "w")  # rank 0 prints; errors still reach stderr
+    print(f"DDP: {world} ranks (rank 0 on {os.uname().nodename}); --batch / --epoch-windows / --stat-batch / --trans-batch / "
+          f"--phys-batch are per rank, so {world} x per step", flush=True)
+    return rank, world, dev
+
+
+def sync_grads(model, bad, lv, world, mean=True):
+    """Average the gradients over the ranks that finished their batch (bad: this rank's solve was singular, it sends zeros).
+    A parameter keeps grad None when no rank produced one (as AdamW sees it on one GPU). Returns (n_ok, mean loss).
+    mean=False (--global-batch): each rank's loss is already weighted by its share of the global batch, so the gradients and
+    the loss are summed, not averaged."""
+    import torch.distributed as dist
+    ps = [p for p in model.parameters() if p.requires_grad]
+    dev = ps[0].device
+    has = torch.tensor([0.0 if (bad or p.grad is None) else 1.0 for p in ps] + [0.0 if bad else 1.0, 0.0 if bad else lv], device=dev, dtype=torch.float64)
+    flat = torch.cat([p.grad.reshape(-1) if (not bad and p.grad is not None) else torch.zeros(p.numel(), device=dev, dtype=p.dtype) for p in ps])
+    dist.all_reduce(has)
+    dist.all_reduce(flat)
+    n_ok = int(round(float(has[-2])))
+    if n_ok == 0:
+        return 0, float("nan")
+    k, div = 0, (n_ok if mean else 1)
+    for p, h in zip(ps, has[:-2].tolist()):
+        n = p.numel()
+        p.grad = (flat[k : k + n] / div).view_as(p).clone() if h > 0 else None
+        k += n
+    return n_ok, float(has[-1]) / div
+
+
+def fit(args):
+    rank, world, dev = dist_setup(args)
     d, S, G, n_geo = build(args, dev)
     dim = S.shape[1]
     pca, dt = d["pca"], d["dt"]
@@ -1185,10 +1302,12 @@ def fit(args):
     s_one = d["s"][d["one"]]
     tr_cache = {}
     stat_lags = [k for k in args.stat_lags if k < args.stat_steps - args.stat_burn]
-    global TAU_LAG, GEO_JITTER, GEO_STD, PHYS_XI_TRAJ, LS_OFF
+    global TAU_LAG, GEO_JITTER, GEO_STD, PHYS_XI_TRAJ, LS_OFF, LS_SCOPE, LS_IN_S4
+    LS_SCOPE = getattr(args, "ls_offset_terms", "all")
     if float(getattr(args, "ls_offset_sd", 0.0)) > 0:
         LS_OFF = torch.zeros(d["s"].shape[1])
         LS_OFF[int(pca["n_pc"]):] = torch.as_tensor(float(args.ls_offset_sd) / np.asarray(pca["sigma_l"], np.float32))
+        print(f"--ls-offset-terms {LS_SCOPE}", flush=True)
         print(f"--ls-offset-sd {args.ls_offset_sd}: per-trajectory level offset, sd {LS_OFF[int(pca['n_pc']):].tolist()} in state units (sigma_l {np.round(np.asarray(pca['sigma_l']), 3).tolist()})", flush=True)
     TAU_LAG = int(args.stat_tau_lag) if args.stat_q_tau > 0 else 0
     PHYS_XI_TRAJ = bool(args.phys_xi_traj)
@@ -1203,6 +1322,21 @@ def fit(args):
         print(f"flux proxy: ridge s -> Q on {stat_tg['q_n']} train frames, R2 {stat_tg['q_r2']}, window std target {[round(float(v), 3) for v in stat_tg['q_std_win']]} vs pooled {[round(float(v), 3) for v in stat_tg['q_std']]}", flush=True)
     st4_mask = np.asarray(d["stage"]) == 4
     stat_starts_all = starts(d, ("train",), 2, mask=st4_mask if args.stat_stage4_only else None) if stat_tg is not None else None
+    early_starts = None
+    if stat_tg is not None and args.stat_early_batch > 0:  # -hnode-ae3 step-5 fix (user 2026-10-30): the stage-4 level after saturation from
+        stg_, run_ = np.asarray(d["stage"]), np.asarray(d["run"])  # stage 1-3 starts (the rolls kept a memory of their start)
+        first4 = {}
+        for i in np.flatnonzero(stg_ == 4)[::-1]:
+            first4[run_[i]] = i
+        cand = starts(d, ("train",), 2, mask=np.isin(stg_, (1, 2, 3)))
+        lead = np.asarray([first4.get(run_[i], -1) - i for i in cand])
+        keep = (lead > 0) & (lead <= args.stat_early_lead) & np.isin(run_[cand], np.unique(run_[stat_starts_all]))
+        early_starts = cand[keep]
+        if len(early_starts) == 0 or args.stat_early_burn >= args.stat_steps:
+            raise SystemExit("--stat-early-batch: no stage 1-3 train starts within --stat-early-lead of stage 4, or burn >= --stat-steps")
+        print(f"early level term: {len(early_starts)} stage 1-3 starts in {len(np.unique(run_[early_starts]))} runs, <= {args.stat_early_lead} steps before "
+              f"stage 4 (median {int(np.median(lead[keep]))}); {args.stat_early_batch} x {args.stat_members} rolls of {args.stat_steps} steps, "
+              f"burn {args.stat_early_burn}, every {args.stat_every}, weight {args.lambda_stat_early}; the stage-4 terms of --lambda-stat", flush=True)
     trans_starts = None
     if args.trans_H > 0:  # STAGES-PLAN: long-window proper scores from starts inside stages 2-3 (the transient term)
         tr_st = [k for k in (1, 2, 3) if k in args.train_stages]  # stages 1-4 (2026-10-15): stage-1 starts admitted when stage 1 is trained
@@ -1245,6 +1379,24 @@ def fit(args):
     use_phys = ph is not None and args.lambda_phys > 0
     if ph is not None and (len(phys_starts_all) == 0 or len(dec_starts) == 0):
         raise SystemExit("--phys-dec: no ONE train starts / val-test starts for the decoded-flux term")
+    m2_all = None
+    if args.trans_growth > 0:  # -hnode-ae3 growth term on the transient windows
+        if trans_starts is None:
+            raise SystemExit("--trans-growth needs --trans-H")
+        stg_ = np.asarray(d["stage"])
+        m2_all = torch.as_tensor(stg_ == 2, device=dev)
+        g_col = dim - int(pca["nsp"])  # the ion log scale (species 0)
+        sl = []  # per-run truth slope over its stage-2 train frames, for the floor s0
+        run_ = np.asarray(d["run"])
+        for r in np.unique(run_[stg_ == 2]):
+            ix = np.where((run_ == r) & (stg_ == 2) & (np.asarray(d["split"]) == "train"))[0]
+            if len(ix) >= args.trans_growth_min:
+                sl.append(abs(np.polyfit(np.arange(len(ix)), S[torch.as_tensor(ix, device=dev), g_col].cpu().numpy(), 1)[0]))
+        g_s0 = 0.1 * float(np.median(sl)) if sl else 1e-3
+        nw = int((m2_all[torch.as_tensor(trans_starts, device=dev)[:, None] + 2 + torch.arange(args.trans_H, device=dev)].sum(1) >= args.trans_growth_min).sum())
+        print(f"growth term: slope of state column {g_col} (ion log scale) over the stage-2 target frames of each transient window "
+              f"(>= {args.trans_growth_min} frames: {nw} of {len(trans_starts)} starts), |rel. error| with floor {g_s0:.2e} per step "
+              f"(0.1 x the median train-run slope of {len(sl)} runs), weight {args.trans_growth}", flush=True)
     Qf_trans = None
     if args.trans_phys > 0:  # STAGES-PLAN: the transient term on the decoded flux
         if trans_starts is None or ph is None or not ph.get("runs"):
@@ -1295,6 +1447,9 @@ def fit(args):
     last = os.path.join(args.out, "last.pt")
     if os.path.exists(last):
         ck = torch.load(last, map_location="cpu", weights_only=False)
+        if getattr(args, "gamma_input", None) and int(ck["model"].get("n_geo", 0)) == n_geo - 1:  # option 2 from a no-gamma checkpoint
+            insert_geo_column(ck, dim)
+            print(f"{last}: input layer widened by the gamma column (zero weights), geo {n_geo - 1} -> {n_geo}", flush=True)
         model.load_state_dict(ck.get("raw_state", ck["state"]))
         ema.load_state_dict(ck["state"])
         if "opt" in ck:
@@ -1313,7 +1468,101 @@ def fit(args):
         ep0 = ck["epoch"] + 1
         print(f"resumed from {last} at epoch {ep0} (best val {best['val']:.4f}, stats {best['stats']:.3f})", flush=True)
 
+    if world > 1:  # every rank starts from rank 0's weights; then each rank draws its own noise
+        import torch.distributed as dist
+        for m_ in (model, ema):
+            for t_ in m_.state_dict().values():
+                dist.broadcast(t_, 0)
+        if rank and not args.global_batch:
+            torch.manual_seed(args.seed + 7919 * rank)
+
+    # --global-batch (-hnode-ae3, user 2026-11-01): every rank draws the whole global batch of each term from one shared stream
+    # (windows from rng, noise from a per-call generator seeded by (seed, epoch, step, term)), keeps its slice [a, b), and weights
+    # its loss by its share; the gradients are summed. World 1 runs the same path, so 1 and 8 GPUs see the same samples and noise.
+    GB = bool(args.global_batch)
+    if GB:
+        if getattr(args, "kind", "stoch_step") != "stoch_step" or use_phys or args.trans_phys > 0 or GEO_JITTER > 0:
+            raise SystemExit("--global-batch: stoch_step only, without --phys-dec terms or --geo-jitter")
+
+    TP = bool(args.term_parallel)
+    if TP and (not GB or world < 4):
+        raise SystemExit("--term-parallel needs --global-batch and at least 4 ranks")
+    ES = bool(args.eval_shard) and world > 1
+    if ES and not args.det:
+        raise SystemExit("--eval-shard: --det arms only (a stochastic arm's evaluation noise stream would change)")
+    tp_heavy = [False]  # this step runs the long terms (set at each step from the every-schedules, the same on every rank)
+
+    def tp_group(term):
+        """--term-parallel (-hnode-ae3 GPU-use plan step 3): on a heavy step the first world/4 ranks take the short windows and the
+        transient term, the rest split into a stage-4 stat group and an early-start group; a light step (short windows only) uses
+        every rank. Within a group the term's items are sliced as under --global-batch."""
+        if not tp_heavy[0]:
+            return list(range(world))
+        q = max(1, world // 4)
+        h = q + (world - q) // 2
+        return {"short": list(range(q)), "trans": list(range(q)), "stat": list(range(q, h)), "early": list(range(h, world))}[term]
+
+    def part(n, term=None):  # this rank's items [a, b) of a global draw of n (term: its group under --term-parallel)
+        if TP and term is not None:
+            grp = tp_group(term)
+            if rank not in grp:
+                return 0, 0
+            i, k = grp.index(rank), len(grp)
+            return n * i // k, n * (i + 1) // k
+        return n * rank // world, n * (rank + 1) // world
+
+    def part_e(n):  # --eval-shard: this rank's evaluation items
+        return n * rank // world, n * (rank + 1) // world
+
+    def gnoise(tag, n, a, b):
+        if args.det:
+            return eps_fn
+        g_ = torch.Generator(device=dev)
+        g_.manual_seed((args.seed * 1000003 + ep * 10007 + step * 31 + tag) % (2 ** 62))
+
+        def f(k, shape):
+            m_ = shape[0] // (b - a)
+            return torch.randn(n * m_, shape[1], generator=g_, device=dev)[a * m_ : b * m_]
+        return f
+
+    prof = Prof(dev)
+    if args.profile_steps and getattr(args, "kind", "stoch_step") in ("hnode_step", "hybrid_step", "hnode_ou"):
+        from stellargx.gx_vit import HybridNODESolver  # time the solver's parts by wrapping its methods in this process (its code is read-only)
+        for nm_ in ("_timestep", "_compute_J_and_residual", "_solve", "_dense_solve"):
+            def wrap_(f_, n_=nm_):
+                def w_(self_, *a_, **k_):
+                    prof.start("solver" + n_)
+                    try:
+                        return f_(self_, *a_, **k_)
+                    finally:
+                        prof.stop("solver" + n_)
+                return w_
+            setattr(HybridNODESolver, nm_, wrap_(getattr(HybridNODESolver, nm_)))
+
+    def stat_part(st_g, burn, tag, *rest):  # tag 2: stage-4 stat term, 3: early-start term
+        """stat_loss on this rank's slice of the global starts st_g under --global-batch (weighted by its share of the global
+        batch's distinct runs, as stat_loss averages over runs), else on all of st_g. Level offsets under --ls-offset-terms
+        stage4: on for tag 2 only."""
+        global LS_IN_S4
+        LS_IN_S4 = tag == 2
+        try:
+            return _stat_part(st_g, burn, tag, *rest)
+        finally:
+            LS_IN_S4 = False
+
+    def _stat_part(st_g, burn, tag, *rest):
+        if not GB:
+            return stat_loss(model, S, G, st_g, args.stat_steps, args.stat_members, burn, stat_tg, eps_fn, *rest)
+        a, b = part(len(st_g), {2: "stat", 3: "early"}[tag])
+        if b == a:
+            return 0.0, {}
+        runs_ = np.asarray(d["run"])
+        l_, t_ = stat_loss(model, S, G, st_g[a:b], args.stat_steps, args.stat_members, burn, stat_tg, gnoise(tag, len(st_g), a, b), *rest)
+        return l_ * (len(np.unique(runs_[st_g[a:b]])) / len(np.unique(runs_[st_g]))), t_
+
     def save(path, ep, metrics, with_opt=False):
+        if rank:
+            return
         extra = dict(best=best, best_reset=best_reset, metrics=metrics, raw_state=model.state_dict())
         if with_opt:
             extra["opt"] = opt.state_dict()
@@ -1321,7 +1570,8 @@ def fit(args):
 
     gen = torch.Generator(device=dev)
     gen_dec = torch.Generator(device=dev)
-    log = open(os.path.join(args.out, "log.txt"), "a")
+    dumps = []
+    log = open(os.path.join(args.out, "log.txt") if rank == 0 else os.devnull, "a")
     t0 = time.time()
     ep_time = 0.0
     step = 0
@@ -1337,8 +1587,12 @@ def fit(args):
         tr_one, tr_oth = train_starts(H)
         if len(tr_one) + len(tr_oth) == 0:
             raise SystemExit(f"no train windows of H = {H}")
-        rng = np.random.default_rng(1000 + ep) if world == 1 else np.random.default_rng([1000 + ep, rank])
-        n_batches = max(1, args.epoch_windows // (args.batch * world))
+        rng = np.random.default_rng(1000 + ep) if rank == 0 else np.random.default_rng([1000 + ep, rank])  # rank 0: the 1-GPU stream
+        if args.seed and args.seed_windows:  # --seed-windows: --seed != 0 also changes the windows (seed 0 keeps the default stream)
+            rng = np.random.default_rng([1000 + ep, rank, args.seed])
+        if GB:  # one stream for every rank (and for world 1 under --global-batch)
+            rng = np.random.default_rng([1000 + ep, args.seed])
+        n_batches = 0 if args.eval_only else max(1, args.epoch_windows // args.batch)
         model.train()
         tl, terms, bt = [], {}, []
         # -ae2 2026-10-25: a batch whose HNODE solve is singular (dfxs4 H-a0) is skipped; more than 5% of an epoch's batches aborts
@@ -1351,6 +1605,10 @@ def fit(args):
             opt.zero_grad(set_to_none=True)
         nonlocal_skip = [0]
         for _ in range(n_batches):
+            if args.profile_steps:  # --profile-steps: record steps [warmup, warmup + n), then evaluate once and stop
+                if step >= args.profile_warmup + args.profile_steps:
+                    break
+                prof.active = step >= args.profile_warmup
             if args.stage_mix:  # HNODE-STAGES-PLAN decision 7: window starts drawn per stage of the first predicted frame
                 p1, p0 = stage_pools(H)
                 n1 = int(round(args.batch * args.one_frac)) if (args.all_runs and sum(map(len, p1)) and sum(map(len, p0))) else 0
@@ -1361,12 +1619,30 @@ def fit(args):
             else:
                 st = rng.choice(np.concatenate([tr_one, tr_oth]), args.batch)
             tb = time.time()
+            prof.tag = "heavy" if ((trans_starts is not None and len(tl) % args.trans_every == 0)
+                                   or (stat_tg is not None and len(tl) % args.stat_every == 0)) else "light"
+            tp_heavy[0] = prof.tag == "heavy"
+            prof.start("step")
+            prof.start("short")
+            bad = False  # DDP: this rank's solve was singular; it still joins the gradient average (with zeros)
             try:
-                loss, tm = rollout_loss(model, S, G, st, H, M, args.det, args.lambda_es, args.lambda_t, eps_fn)
+                if GB:
+                    a, b = part(len(st), "short")
+                    if b > a:
+                        loss, tm = rollout_loss(model, S, G, st[a:b], H, M, args.det, args.lambda_es, args.lambda_t, gnoise(0, len(st), a, b))
+                        loss = loss * ((b - a) / len(st))
+                    else:  # --term-parallel: this rank computes other terms this step
+                        loss, tm = torch.zeros((), device=dev), {}
+                else:
+                    loss, tm = rollout_loss(model, S, G, st, H, M, args.det, args.lambda_es, args.lambda_t, eps_fn)
             except torch.linalg.LinAlgError as e:
-                skip_batch(e)
-                continue
-            if trans_starts is not None and (len(tl) % args.trans_every == 0):
+                if world == 1:
+                    skip_batch(e)
+                    continue
+                bad, tm, bad_e = True, {}, e
+            prof.stop("short")
+            if not bad and trans_starts is not None and (len(tl) % args.trans_every == 0):
+                prof.start("trans")
                 st_tr = rng.choice(trans_starts, args.trans_batch)
                 if trans_starts_one is not None:
                     n1 = int(round(args.trans_batch * args.trans_one_frac))
@@ -1376,32 +1652,71 @@ def fit(args):
                     l_tp, n_tp = trans_phys_loss(traj_tr, st_tr, args.trans_phys, ph, Qf_trans, d["run"], args.trans_phys_floor)
                     loss = loss + args.lambda_trans_phys * l_tp
                     tmt["phys"] = l_tp.item()
+                elif GB:
+                    a, b = part(len(st_tr), "trans")
+                    l_tr, tmt = 0.0, {}
+                    if b > a:
+                        l_tr, tmt, traj_tr = rollout_loss(model, S, G, st_tr[a:b], args.trans_H, args.trans_members, args.det, args.lambda_es, args.lambda_t, gnoise(1, len(st_tr), a, b), return_traj=True)
+                        l_tr = l_tr * ((b - a) / len(st_tr))
+                        if m2_all is not None:
+                            ixg = torch.as_tensor(st_tr, device=dev)[:, None] + 2 + torch.arange(args.trans_H, device=dev)
+                            okg = m2_all[ixg].sum(1) >= args.trans_growth_min  # windows of the global batch the growth term counts
+                            l_g, g_ratio = growth_loss(traj_tr, S[ixg[a:b]], m2_all[ixg[a:b]], args.trans_growth_min, g_col, g_s0)
+                            if l_g is not None:
+                                loss = loss + args.trans_growth * l_g * (float(okg[a:b].sum()) / float(okg.sum()))
+                                tmt.update(growth=l_g.item(), gratio=g_ratio)
+                elif m2_all is not None:
+                    l_tr, tmt, traj_tr = rollout_loss(model, S, G, st_tr, args.trans_H, args.trans_members, args.det, args.lambda_es, args.lambda_t, eps_fn, return_traj=True)
+                    ix_ = torch.as_tensor(st_tr, device=dev)[:, None] + 2 + torch.arange(args.trans_H, device=dev)
+                    l_g, g_ratio = growth_loss(traj_tr, S[ix_], m2_all[ix_], args.trans_growth_min, g_col, g_s0)
+                    if l_g is not None:
+                        loss = loss + args.trans_growth * l_g
+                        tmt.update(growth=l_g.item(), gratio=g_ratio)
                 else:
                     l_tr, tmt = rollout_loss(model, S, G, st_tr, args.trans_H, args.trans_members, args.det, args.lambda_es, args.lambda_t, eps_fn)
                 loss = loss + args.lambda_trans * l_tr
                 tm.update({"trans_" + k: v * args.trans_every for k, v in tmt.items()})
-            if stat_tg is not None and (len(tl) % args.stat_every == 0):
+                prof.stop("trans")
+            if not bad and stat_tg is not None and (len(tl) % args.stat_every == 0):
+                prof.start("stat")
                 st_stat = rng.choice(stat_starts_all, args.stat_batch)
                 if stat_starts_one is not None and len(stat_starts_one):  # oversample run ONE's starts in the long-rollout batch
                     n1 = int(round(args.stat_batch * args.stat_one_frac))
                     st_stat = np.concatenate([rng.choice(stat_starts_one, n1), rng.choice(stat_starts_all, args.stat_batch - n1)])
-                ls_, tms = stat_loss(model, S, G, st_stat, args.stat_steps,
-                                     args.stat_members, args.stat_burn, stat_tg, eps_fn, stat_w, args.stat_trend, args.stat_q, stat_wm,
+                ls_, tms = stat_part(st_stat, args.stat_burn, 2,
+                                     stat_w, args.stat_trend, args.stat_q, stat_wm,
                                      args.stat_tbptt, args.stat_trend_ls, dim - pca["n_pc"], trend_win, args.stat_spread,
                                      args.stat_decorr, args.stat_corr, args.stat_w_acf, args.stat_corr_q, args.stat_q_acf,
-                                     d["run"], args.stat_q_tau, args.stat_tau_lag)
+                                     d["run"], args.stat_q_tau, args.stat_tau_lag, args.stat_w_std, args.stat_w_acf_term,
+                                     args.stat_q_std, args.stat_late)
                 loss = loss + args.lambda_stat * ls_
                 tm.update({k: v * args.stat_every for k, v in tms.items()})  # epoch average over the batches it ran on
+                prof.stop("stat")
+                if early_starts is not None:  # the same mean-only terms on rolls from stage 1-3 starts, after --stat-early-burn steps
+                    prof.start("early")
+                    le_, tme = stat_part(rng.choice(early_starts, args.stat_early_batch), args.stat_early_burn, 3,
+                                         stat_w, args.stat_trend, args.stat_q, stat_wm,
+                                         args.stat_tbptt, args.stat_trend_ls, dim - pca["n_pc"], trend_win, args.stat_spread,
+                                         args.stat_decorr, args.stat_corr, args.stat_w_acf, args.stat_corr_q, args.stat_q_acf,
+                                         d["run"], args.stat_q_tau, args.stat_tau_lag, args.stat_w_std, args.stat_w_acf_term,
+                                         args.stat_q_std, args.stat_late)
+                    loss = loss + args.lambda_stat_early * le_
+                    tm.update({"early_" + k: v * args.stat_every for k, v in tme.items()})
+                    prof.stop("early")
             gq, lp = None, None
             sep = use_phys and args.phys_grad_rel > 0  # the phys term gets its own backward and a capped gradient norm
-            if use_phys and (len(tl) % args.phys_every == 0):
+            if not bad and use_phys and (len(tl) % args.phys_every == 0):
                 tp = time.time()
                 st_phys = rng.choice(phys_starts_all, args.phys_batch)
                 if stat_starts_one is not None and ph.get("runs") and len(stat_starts_one):  # the same oversampling for the decoded-flux batch
                     n1 = int(round(args.phys_batch * args.stat_one_frac))
                     st_phys = np.concatenate([rng.choice(stat_starts_one, n1), rng.choice(phys_starts_all, args.phys_batch - n1)])
-                lp, tmp, info = phys_loss(model, S, G, st_phys, args.stat_steps,
-                                          args.phys_members, args.stat_burn, args.phys_steps, ph, eps_fn, args.phys_tbptt, d["run"])
+                LS_IN_S4 = True  # the decoded-flux term rolls from stage-4 starts (--ls-offset-terms stage4)
+                try:
+                    lp, tmp, info = phys_loss(model, S, G, st_phys, args.stat_steps,
+                                              args.phys_members, args.stat_burn, args.phys_steps, ph, eps_fn, args.phys_tbptt, d["run"])
+                finally:
+                    LS_IN_S4 = False
                 if n_phys == 0 and not sep and hasattr(model, "out"):  # once: the gradient the phys term alone sends to the last layer (before the joint backward)
                     gq = torch.autograd.grad(args.lambda_phys * lp, model.out.weight, retain_graph=True)[0]
                 if not sep:
@@ -1410,11 +1725,17 @@ def fit(args):
                 n_phys += 1
             opt.zero_grad(set_to_none=True)
             try:
-                loss.backward()
+                if not bad and (loss.requires_grad or not TP):  # --term-parallel: a rank may hold no term on a step
+                    prof.start("backward")
+                    loss.backward()
+                    prof.stop("backward")
             except torch.linalg.LinAlgError as e:
-                skip_batch(e)
-                continue
-            lv = loss.item()
+                if world == 1:
+                    skip_batch(e)
+                    continue
+                bad, bad_e = True, e
+                opt.zero_grad(set_to_none=True)
+            lv = float("nan") if bad else loss.item()
             if lp is not None and sep:
                 # per-term gradient scaling: g = g_other + min(1, rel |g_other| / |g_phys|) g_phys
                 g_other = [None if p.grad is None else p.grad.detach().clone() for p in model.parameters()]
@@ -1440,6 +1761,15 @@ def fit(args):
                           f"batch {time.time() - tp:.1f} s with both backwards; |grad| over all parameters: phys term {n_ph:.3e} "
                           f"(tbptt {args.phys_tbptt}), other terms {n_other:.3e}, phys scale {sc:.3e}"
                           + (f"; max_memory_allocated {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB" if dev.type == "cuda" else ""), flush=True)
+            if world > 1:
+                prof.start("allreduce")
+                n_ok, lv = sync_grads(model, bad, lv, world, mean=not GB)
+                prof.stop("allreduce")
+                if n_ok == 0:  # singular on every rank: skipped everywhere, so the counters stay in step
+                    skip_batch(bad_e if bad else "every rank")
+                    continue
+                if bad:
+                    print(f"  epoch {ep}: rank {rank} singular solve ({bad_e}); step from {n_ok} of {world} ranks", file=sys.stderr, flush=True)
             if gq is not None:
                 Qd = info["Q"]
                 print(f"  phys batch 1: L_phys {lp.item():.4f} (mean term {fmt(info['mean_term'], 3)}, std term {fmt(info['std_term'], 3)}); "
@@ -1449,22 +1779,36 @@ def fit(args):
                       f"|grad out.weight| from the phys term {gq.norm().item():.3e} (finite {bool(torch.isfinite(gq).all())}), "
                       f"total {model.out.weight.grad.norm().item():.3e}"
                       + (f"; max_memory_allocated {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB" if dev.type == "cuda" else ""), flush=True)
-            if world > 1:  # mean of the ranks' gradients (after each rank's phys-term scaling), one flat all-reduce
-                ps = list(model.parameters())
-                for p in ps:
-                    if p.grad is None:
-                        p.grad = torch.zeros_like(p)
-                flat = torch.cat([p.grad.reshape(-1) for p in ps])
-                dist.all_reduce(flat)
-                flat /= world
-                o_ = 0
-                for p in ps:
-                    p.grad.copy_(flat[o_ : o_ + p.numel()].view_as(p)); o_ += p.numel()
+            if args.grad_dump:  # verification: each of the first --dump-steps steps' synced gradient, loss and post-update parameters
+                dump_cur = dict(grad=torch.cat([p.grad.reshape(-1) if p.grad is not None else torch.zeros(p.numel(), device=dev)
+                                                for p in model.parameters()]).double().cpu(), loss=lv, st=st, heavy=tp_heavy[0])
+            prof.start("clip_opt_ema")
             torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
             opt.step()
+            if hasattr(model, "clamp_"):
+                model.clamp_()
             with torch.no_grad():
                 for pe, pm in zip(ema.parameters(), model.parameters()):
                     pe.mul_(args.ema).add_(pm.detach(), alpha=1 - args.ema)
+            prof.stop("clip_opt_ema")
+            prof.stop("step")
+            if args.grad_dump:
+                dump_cur["param"] = torch.cat([p.detach().reshape(-1) for p in model.parameters()]).double().cpu()
+                dumps.append(dump_cur)
+                if rank == 0:
+                    print(f"grad dump step {len(dumps)} ({'heavy' if dump_cur['heavy'] else 'light'}): loss {lv:.8f}, |grad| "
+                          f"{float(dump_cur['grad'].norm()):.8e}, |param| {float(dump_cur['param'].norm()):.10e}", flush=True)
+                if len(dumps) >= args.dump_steps:
+                    if rank == 0:
+                        torch.save(dict(steps=dumps, world=world), args.grad_dump)
+                        print(f"grad dump: {args.grad_dump} (world {world}, {len(dumps)} steps)", flush=True)
+                    if world > 1:
+                        import torch.distributed as dist
+                        dist.barrier()
+                        dist.destroy_process_group()
+                    return
+            if prof.active:
+                prof.wall[prof.tag].append(time.time() - tb)
             bt.append(time.time() - tb)
             tl.append(lv)
             for k, v in tm.items():
@@ -1473,7 +1817,10 @@ def fit(args):
             if step <= 20 and dev.type == "cuda":
                 print(f"  step {step} H {H} loss {lv:.4f} {time.time() - tb:.2f} s "
                       f"max_memory_allocated {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB", flush=True)
-        # ---- evaluation with the EMA weights (rank 0 only under --ddp; the others wait at the stop broadcast)
+        t_train = time.time() - te
+        prof.active, prof.tag = bool(args.profile_steps), "eval"
+        prof.start("eval_total")
+        # ---- evaluation with the EMA weights
         ema.eval()
         if rank:
             stop = torch.zeros(1, device=dev)
@@ -1482,17 +1829,51 @@ def fit(args):
                 break
             continue
         with torch.no_grad():
-            if len(va):
+            prof.start("eval_val")
+            if len(va) and ES:  # --eval-shard: this rank's windows; the window-weighted mean over all ranks (= the batch mean
+                import torch.distributed as dist  # of the unsharded loop when its batches are equal, as 64 / 32 and 256 / 32 are)
+                a_, b_ = part_e(len(va))
+                sub = va[a_:b_]
+                acc = sum(rollout_loss(ema, S, G, sub[b : b + args.batch], H_val, M, args.det, args.lambda_es, args.lambda_t,
+                                       eps_fn)[0].item() * len(sub[b : b + args.batch]) for b in range(0, len(sub), args.batch))
+                t_ = torch.tensor([acc, float(len(sub))], device=dev, dtype=torch.float64)
+                dist.all_reduce(t_)
+                vl = float(t_[0] / t_[1])
+            elif len(va):
                 vls = [rollout_loss(ema, S, G, va[b : b + args.batch], H_val, M, args.det, args.lambda_es, args.lambda_t,
                                     eps_fn)[0].item() for b in range(0, len(va), args.batch)]
                 vl = float(np.mean(vls))
             else:
                 vl = float("nan")
-            c, cc = skill_vs_climatology(ema, S, G, ev["skill_starts"], ev["skill_leads"], M, eps_fn, ev["clim_idx"])
+            prof.stop("eval_val")
+            prof.start("eval_skill")
+            if ES:  # the start-weighted sums of the per-lead CRPS, reduced over the ranks
+                sk_ = ev["skill_starts"]
+                a_, b_ = part_e(len(sk_))
+                L_ = int(ev["skill_leads"])
+                c_, cc_ = (skill_vs_climatology(ema, S, G, sk_[a_:b_], L_, M, eps_fn, ev["clim_idx"]) if b_ > a_
+                           else (np.zeros(L_), np.zeros(L_)))
+                t_ = torch.tensor(np.concatenate([c_ * (b_ - a_), cc_ * (b_ - a_), [b_ - a_]]), device=dev, dtype=torch.float64)
+                dist.all_reduce(t_)
+                c, cc = (t_[:L_] / t_[-1]).cpu().numpy(), (t_[L_ : 2 * L_] / t_[-1]).cpu().numpy()
+            else:
+                c, cc = skill_vs_climatology(ema, S, G, ev["skill_starts"], ev["skill_leads"], M, eps_fn, ev["clim_idx"])
+            prof.stop("eval_skill")
             ratio = c / cc
             gen.manual_seed(args.seed + ep)
-            traj = rollout_stats(ema, S, G, st_starts, args.stats_steps, args.stats_members, eps_fn, gen)
+            prof.start("eval_stats_roll")
+            if ES:  # this rank's starts; trajectories gathered in start order, the pooled statistics computed on the whole set
+                a_, b_ = part_e(len(st_starts))
+                tr_ = rollout_stats(ema, S, G, st_starts[a_:b_], args.stats_steps, args.stats_members, eps_fn, gen) if b_ > a_ else None
+                parts_ = [None] * world
+                dist.all_gather_object(parts_, tr_)
+                traj = np.concatenate([x for x in parts_ if x is not None], 0)
+            else:
+                traj = rollout_stats(ema, S, G, st_starts, args.stats_steps, args.stats_members, eps_fn, gen)
+            prof.stop("eval_stats_roll")
+            prof.start("eval_stats_calc")
             r = latent_statistics(traj, s_one, pca, dt, args.stats_burn)
+            prof.stop("eval_stats_calc")
             dq_line = ""
             if ph is not None:  # decoded flux of the EMA model: fixed noise stream, so epochs compare
                 gen_dec.manual_seed(args.seed + 7919)
@@ -1501,6 +1882,34 @@ def fit(args):
                 r.update(decQ_mean_ratio=dq["mean_ratio"], decQ_std_ratio=dq["std_ratio"], decQ_term=dq["term"], latent_score=r["score"])
                 r["score"] = r["score"] + dq["term"] if np.isfinite(r["score"]) and np.isfinite(dq["term"]) else float("inf")
                 dq_line = f"  decQ mean_ratio {fmt(dq['mean_ratio'])} std_ratio {fmt(dq['std_ratio'])}"
+        prof.stop("eval_total")
+        if TP and world > 1:  # each rank logged only the terms it computed: merge the epoch's term averages over the ranks that have them
+            import torch.distributed as dist
+            all_ = [None] * world
+            dist.all_gather_object(all_, terms)
+            terms = {k: float(np.mean([t[k] for t in all_ if k in t])) for k in sorted({k for t in all_ for k in t})}
+        if args.eval_only:  # report the evaluation of the loaded checkpoint and stop, writing nothing
+            if rank == 0:
+                print(f"eval-only (world {world}, shard {ES}): val {vl:.8f}  skill/clim {' '.join(f'{L}:{ratio[L - 1]:.6f}' for L in (1, 10, 40, 100) if L <= len(ratio))}"
+                      f"  stats score {r['score']:.8f}  {stats_line(r)}  "
+                      f"evaluation {time.time() - te - t_train:.1f} s", flush=True)
+                if args.profile_steps:
+                    print("\n".join(prof.report()), flush=True)
+            if world > 1:
+                import torch.distributed as dist
+                dist.barrier()
+                dist.destroy_process_group()
+            return
+        if args.profile_steps:  # report, write nothing, stop
+            if rank == 0:
+                print(f"profile: steps {args.profile_warmup}..{args.profile_warmup + args.profile_steps - 1} of epoch {ep} (H {H}), world {world}, "
+                      f"rank 0's events; epoch-end evaluation {time.time() - te - t_train:.1f} s wall", flush=True)
+                print("\n".join(prof.report()), flush=True)
+            if world > 1:
+                import torch.distributed as dist
+                dist.barrier()
+                dist.destroy_process_group()
+            return
         sk = "  ".join(f"{L}:{ratio[L - 1]:.3f}" for L in SKILL_PRINT_LEADS if L <= len(ratio))
         metrics = dict(train=float(np.mean(tl)), terms=terms, val=vl, skill_crps=c, clim_crps=cc, stats=r, H=H, lr=lr)
         for key, v in (("val", vl), ("stats", r["score"])):
@@ -1511,19 +1920,31 @@ def fit(args):
         line = (f"epoch {ep:4d}  H {H:3d}  lr {lr:.2e}  train {np.mean(tl):.4f} "
                 f"({' '.join(f'{k} {v:.4f}' for k, v in terms.items())})  val {vl:.4f}  skill/clim {sk}  "
                 f"{stats_line(r)}{dq_line}  (best val {best['val']:.4f}, stats {best['stats']:.3f})  "
-                f"{np.mean(bt):.2f} s/batch  {time.time() - t0:.0f} s")
+                f"{np.mean(bt):.2f} s/batch  {time.time() - t0:.0f} s  (epoch: train {t_train:.0f} s, eval {time.time() - te - t_train:.0f} s)" + (f"  {ema.summary()}" if hasattr(ema, "summary") else ""))
         print(line, flush=True)
         log.write(line + "\n")
         log.flush()
         ep_time = time.time() - te
-        halt = (time.time() - T_START + 1.5 * ep_time) / 60 > args.max_minutes
-        if world > 1:
-            dist.broadcast(torch.full((1,), float(halt), device=dev), 0)
-        if halt:
+        stop = (time.time() - T_START + 1.5 * ep_time) / 60 > args.max_minutes
+        if world > 1:  # rank 0's clock decides; the weights are re-sent from rank 0 (the checksum shows any drift first)
+            import torch.distributed as dist
+            ck_ = torch.tensor([float(sum(p.detach().double().sum() for p in model.parameters()))], device=dev, dtype=torch.float64)
+            cks = [torch.zeros_like(ck_) for _ in range(world)]
+            dist.all_gather(cks, ck_)
+            cks = torch.cat(cks)
+            print(f"  DDP epoch {ep}: parameter checksum spread over {world} ranks {float(cks.max() - cks.min()):.3e} (sum {float(cks[0]):.6e})", flush=True)
+            for m_ in (model, ema):
+                for t_ in m_.state_dict().values():
+                    dist.broadcast(t_, 0)
+            fl = torch.tensor([1.0 if stop else 0.0], device=dev)
+            dist.broadcast(fl, 0)
+            stop = bool(fl.item())
+        if stop:
             print("stopping for the time limit", flush=True)
             break
     log.close()
     if world > 1:
+        import torch.distributed as dist
         dist.barrier()
         dist.destroy_process_group()
 
@@ -1605,6 +2026,14 @@ def main():
     ap.add_argument("stage", choices=("fit", "gate"))
     ap.add_argument("--data", default=None, help="state directory (default latent_step/one-state, or c3xs-state with --all-runs)")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--stat-w-std", type=float, default=1.0, help="-hnode-ae3: weight of the log-std part of the stat term's per-dim moments (0: mean only)")
+    ap.add_argument("--stat-w-acf-term", type=float, default=1.0, help="-hnode-ae3: weight of the stat term's latent ACF part (0: off)")
+    ap.add_argument("--stat-q-std", type=float, default=1.0, help="-hnode-ae3: weight of the window-std part of --stat-q (0: the proxy flux mean alone)")
+    ap.add_argument("--stat-early-batch", type=int, default=0, help="-hnode-ae3 step-5 fix: starts per batch of a second mean-term roll from stage 1-3 train starts (<= --stat-early-lead steps before their run's stage 4), scored after --stat-early-burn steps against the run's stage-4 targets (0: off)")
+    ap.add_argument("--stat-early-lead", type=int, default=400)
+    ap.add_argument("--stat-early-burn", type=int, default=500)
+    ap.add_argument("--lambda-stat-early", type=float, default=1.0)
+    ap.add_argument("--stat-late", type=float, default=0.0, help="-hnode-ae3: weight of the late-window level term: per trajectory, the mean over the last 200 units of the stat rollout (all dims, and the flux proxy when --stat-q targets exist) against the run's mean, in std units; aims at the slow level drift")
     ap.add_argument("--stat-one-frac", type=float, default=0.0, help="16-run arm: fraction of the stat and decoded-flux batch starts drawn from run ONE (0: uniform over runs); ONE is the run the 16-run step does worst on while being the acceptance run")
     ap.add_argument("--run-match", default="", help="train, validate and take targets only on the runs whose path holds this string (e.g. exp4-w7x_ref_21/: one reference geometry; task card 2026-11-16 R7 fairness control)")
     ap.add_argument("--stat-over-match", default="", help="with --stat-one-frac: the oversampled starts are those of the runs whose path holds this string (e.g. tp1.0-3.0, the electron-driven runs) instead of run ONE (task card 2026-11-16 R5)")
@@ -1613,9 +2042,22 @@ def main():
     ap.add_argument("--one-run", type=int, default=1, help="run id of ONE in states.npz when it cannot be inferred (run_path == path, or a single run)")
     ap.add_argument("--one-frac", type=float, default=0.5)
     ap.add_argument("--no-geo", action="store_true", help="ignore the geo vectors of the state file")
+    ap.add_argument("--global-batch", action="store_true", help="-hnode-ae3: batch sizes are global; every rank draws the whole batch of each term from one shared stream and takes its slice, gradients summed (world 1: the same samples and noise as any world size)")
+    ap.add_argument("--profile-steps", type=int, default=0, help="-hnode-ae3: profile this many training steps (after --profile-warmup), then the epoch-end evaluation once, print per-region GPU times and stop without saving (0: off)")
+    ap.add_argument("--profile-warmup", type=int, default=2)
+    ap.add_argument("--term-parallel", action="store_true", help="-hnode-ae3: with --global-batch and >= 4 ranks, each term of a heavy step on its own rank group (short + transient, stage-4 stat, early start); light steps on every rank")
+    ap.add_argument("--eval-shard", action="store_true", help="-hnode-ae3: --det arms on several ranks: the epoch-end evaluation's val windows, skill starts and stats starts split over the ranks (trajectories gathered, pooled statistics on the whole set)")
+    ap.add_argument("--eval-only", action="store_true", help="evaluate the loaded checkpoint once (no training batches), print the scores and stop without saving")
+    ap.add_argument("--dump-steps", type=int, default=1, help="--grad-dump: number of steps to record (each with its post-update parameters)")
+    ap.add_argument("--grad-dump", help="verification: save the first step's synced gradient and loss to this file and stop")
+    ap.add_argument("--gamma-input", help="-hnode-ae3 step-5 option 2: a stage-bounds json (config/stages/bounds-c3-all.json); each run's stage-2 growth rate gamma, z-scored, is appended to the conditioning vector (stoch_step; a checkpoint without it is widened with a zero-weight column)")
     ap.add_argument("--det", action="store_true", help="deterministic MSE control: eps = 0, M = 1")
     # step kind (HNODE-EXT-PLAN.md): the HNODE drift alone (hnode_step, trained with --det) or the hybrid step (hybrid_step)
-    ap.add_argument("--kind", choices=("stoch_step", "hnode_step", "hybrid_step"), default="stoch_step")
+    ap.add_argument("--kind", choices=("stoch_step", "hnode_step", "hybrid_step", "hnode_ou"), default="stoch_step")
+    ap.add_argument("--ou-init-a", type=float, default=0.1, help="hnode_ou: initial forcing amplitude a per dimension, in units of sd_a")
+    ap.add_argument("--ou-tau", type=float, default=4.0, help="hnode_ou: initial AR(1) memory time (frames)")
+    ap.add_argument("--ou-amax", type=float, default=1.0, help="hnode_ou: cap of a (sd_a units; EXP62's first cap)")
+    ap.add_argument("--ou-taumax", type=float, default=64.0, help="hnode_ou: cap of tau (frames)")
     ap.add_argument("--drift-ckpt", default=None, help="hnode_step / hybrid_step checkpoint whose drift initialises this model's drift")
     ap.add_argument("--drift-lr-mult", type=float, default=1.0, help="learning-rate multiplier of the drift's parameters (0: frozen, B-frozen; 0.1: B-tuned)")
     ap.add_argument("--res-ckpt", default=None, help="hybrid_step: stoch_step checkpoint whose network initialises the residual (default: from scratch, zero output layer)")
@@ -1673,11 +2115,14 @@ def main():
     ap.add_argument("--trans-batch", type=int, default=2)
     ap.add_argument("--trans-members", type=int, default=4)
     ap.add_argument("--lambda-trans", type=float, default=1.0)
+    ap.add_argument("--trans-growth", type=float, default=0.0, help="-hnode-ae3: weight of the growth term: per transient window, the slope of the ion log scale over its stage-2 target frames, members against the truth, |relative error| (0: off; needs --trans-H)")
+    ap.add_argument("--trans-growth-min", type=int, default=20, help="stage-2 target frames a transient window needs for the growth term (20 = 10 units, gate 5's minimum)")
     ap.add_argument("--trans-one-frac", type=float, default=0.0, help="STAGES-PLAN diagnostic: fraction of every transient batch drawn from run ONE's stage-2/3 starts (0: uniform over runs; 1: ONE only, as the ONE-only arm A)")
     ap.add_argument("--trans-phys", type=int, default=0, help="STAGES-PLAN: flux-space transient term - fair CRPS of log10 Q per species between the decoded members and the run's full-run truth at this many evenly spaced steps of every transient window (0: off; needs --phys-dec and --per-run-targets)")
     ap.add_argument("--lambda-trans-phys", type=float, default=1.0)
     ap.add_argument("--trans-phys-floor", type=float, default=0.01, help="flux floor for the log, as a fraction of the run's stage-4 mean flux")
-    ap.add_argument("--ls-offset-sd", type=float, default=0.0, help="sd (log units, per species) of a random per-trajectory offset on the amplitude dims of the training rollouts' start frames, shifted back before every loss (card 2026-11-16 item 4: the stepper keeps the start level under a wrong centre)")
+    ap.add_argument("--ls-offset-sd", type=float, default=0.0, help="sd (log units, per species) of a random per-trajectory offset on the amplitude dims of every training rollout's start frames, shifted back before every loss (-ae2 b9c9edf; -ae3 R3)")
+    ap.add_argument("--ls-offset-terms", choices=["all", "stage4"], default="all", help="which training rollouts get --ls-offset-sd: all (R3) or only the stage-4 statistics / phys terms (stage 1-3 starts, transient and window terms unshifted; -ae3 2026-11-20)")
     ap.add_argument("--geo-jitter", type=float, default=0.0, help="sd of a Gaussian jitter on the geometry vector in training (units of its cross-run sd; 2026-10-13: the step under-excites on unseen shears, rolled flux variance 0.60 vs 0.73 of truth)")
     ap.add_argument("--stat-corr-q", type=float, default=0.0, help="weight of the member-correlation term on the ridge flux proxy Q_hat = s W + b (R2 0.95 / 0.86 for the decoded flux): signed pairwise correlation of the members' Q_hat fluctuations after the burn, squared, per species; logged as 'stat_corrq' with 'corr_q' (ion). Targets the harness member-correlation column directly; pair with --stat-q to hold the proxy flux mean and std")
     ap.add_argument("--stat-corr", type=float, default=0.0, help="weight of the member-correlation term of the stat rollouts: the signed pairwise correlation of the members' fluctuations (own time mean removed) per dim after the burn, squared; half the weight on the 16 PCs, half on the 2 amplitude dims. Unlike --stat-spread / --stat-decorr it is blind to level offsets and to the amplitude, and the amplitude dims are not diluted by the PCs")
@@ -1710,12 +2155,12 @@ def main():
     ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--ema", type=float, default=0.999)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed-windows", action="store_true", help="with --seed != 0, also draw different training windows (default: the windows do not depend on --seed)")
     ap.add_argument("--max-minutes", type=float, default=110)
     ap.add_argument("--stop-epoch", type=int, default=-1, help="AE2-PLAN step 5: stop after this epoch (saved) while the cosine schedule and the window curriculum stay keyed on --epochs (-prob's s1234b, stopped at epoch 25 before the H-128 phase); a resume past it is a no-op; -1: off")
     ap.add_argument("--reset-best", action="store_true", help="on resume, do not inherit the checkpoint's best val/stats (a copied checkpoint, or the score "
                     "definition changed); acts once per out directory, so the flag can stay in the chain's arguments")
     ap.add_argument("--cpu", action="store_true", help="force CPU (tests on the login node)")
-    ap.add_argument("--ddp", action="store_true", help="fit on all the job's tasks, one GPU each (srun -n W): gradients averaged, W x the batch per step, W x fewer steps per epoch")
     # evaluation
     ap.add_argument("--skill-leads", type=int, default=100)
     ap.add_argument("--skill-starts", type=int, default=64)

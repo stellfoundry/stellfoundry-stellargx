@@ -456,8 +456,14 @@ def lat_stepper(spec, window, dev, steps, args, member=0, seed=0):
     g_enc = geo if m.geometry_embed is not None else None
     g_bn = geo if m.bottleneck.geo is not None else None
     g_lat = geo if model.n_geo else None
-    if g_lat is not None and geo.shape[1] != model.n_geo:
-        raise SystemExit(f"{path} takes geo of length {model.n_geo}, the AE's geo has {geo.shape[1]}")
+    if g_lat is not None and ck.get("args", {}).get("gamma_input"):  # -hnode-ae3 option 2: the run's z-scored growth rate after the geometry
+        from stellargx.latent_models import gamma_column
+        a_ = ck["args"]
+        gc, _, _ = gamma_column(a_["gamma_input"], [_S["run_path"]], a_["gamma_mu"], a_["gamma_sd"])
+        g_lat = torch.cat([geo, torch.as_tensor(gc, dtype=geo.dtype, device=dev).reshape(1, 1).expand(geo.shape[0], 1)], 1)
+        print(f"  gamma input: {float(gc[0]):+.3f} (z-scored, {a_['gamma_input']})", flush=True)
+    if g_lat is not None and g_lat.shape[1] != model.n_geo:
+        raise SystemExit(f"{path} takes geo of length {model.n_geo}, the AE's geo (+ gamma) has {g_lat.shape[1]}")
     # the window's last two frames, each normalized by its own per-species RMS (Tin 1, as the probe)
     xs, ls = [], []
     for j in (-2, -1):

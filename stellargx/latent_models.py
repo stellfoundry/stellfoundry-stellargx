@@ -34,7 +34,7 @@ by the implicit solve over the window rather than added to the state); HybridSte
 with the residual's output layer zero-initialised, so a hybrid step starts as the pure drift. The drift's parameters
 can be frozen (B-frozen) or trained at a smaller learning rate (B-tuned); see script/latent_step.py --drift-lr-mult.
 
-Checkpoints (torch.save of a dict): {"kind": "stoch_step" | "var" | "hnode_step" | "hybrid_step", "model": <constructor kwargs>,
+Checkpoints (torch.save of a dict): {"kind": "stoch_step" | "var" | "hnode_step" | "hybrid_step" | "hnode_ou", "model": <constructor kwargs>,
 "state": state_dict, "pca": <pca dict, see latent_state.py>, "epoch": int, "args": dict, ...}.
 `load_latent_model(path, device)` rebuilds the model and returns (model, pca, ckpt).
 """
@@ -189,6 +189,7 @@ class HNODEDrift(nn.Module):
                 w = self.rhs.z_embedding.weight  # (z_dim * latent, z_dim)
                 w[:, self.n_geo:] = self.eps_init * torch.randn_like(w[:, self.n_geo:])
         self._solvers = {}
+        self.eta = None  # additive acceleration forcing (B, cells, dim) for the next solve (HNODEOUStep), None: none
         self.n_windows = 0  # windows solved since the last reset (diagnostics)
         self.n_unconverged = 0
 
@@ -229,7 +230,7 @@ class HNODEDrift(nn.Module):
             self.rhs.double()
         key = (str(device), int(B))
         if key not in self._solvers:
-            s = HybridNODESolver(self.rhs, delta_t=self.dt * self.cells, N_t=self.cells + 1, num_fields=self.dim,
+            s = HybridNODESolver(_ForcedRHS(self), delta_t=self.dt * self.cells, N_t=self.cells + 1, num_fields=self.dim,
                                  num_training_rollouts=1, max_iters=self.max_iters, tol=self.tol, verbose=False,
                                  backprop_type="matrix_free", use_manual_jacobian=True, use_sparse_solver=False,
                                  use_cpu_solver=False, linear_solver=self.linear_solver, device=device)
@@ -265,6 +266,23 @@ class HNODEDrift(nn.Module):
         p = params.reshape(B, self.dim, -1).transpose(-2, -1)  # (B, 2 n_t + 1, dim): J nodes, u cells, the two multipliers
         self.n_windows += 1
         return p[:, n_t + 1].to(s.dtype)  # cell 1 = frame t+1
+
+
+class _ForcedRHS:
+    """The solver's view of N_theta: f + drift.eta (jhtdb-gen sto_forcing.ForcedRHS). eta does not depend on the state,
+    so the network's Jacobians are unchanged; with eta None it is N_theta itself."""
+
+    def __init__(self, drift):
+        self.drift = drift
+
+    @property
+    def dropout_rate(self):
+        return self.drift.rhs.dropout_rate
+
+    def __call__(self, J_hat, u_hat, z=None):
+        jac, f = self.drift.rhs(J_hat, u_hat, z)
+        eta = self.drift.eta
+        return jac, (f if eta is None else f + eta.to(device=f.device, dtype=f.dtype))
 
 
 class HNODEStep(nn.Module):
@@ -360,7 +378,104 @@ class LatentVAR(nn.Module):
     rollout = StochStep.rollout
 
 
-KINDS = {"stoch_step": StochStep, "var": LatentVAR, "hnode_step": HNODEStep, "hybrid_step": HybridStep}
+class HNODEOUStep(nn.Module):
+    """-hnode-ae3 (AE3-NOTE-hnode-ou.md from -ae2): the HNODE drift plus a learned per-dimension AR(1) (discretised OU)
+    forcing on the acceleration, jhtdb-gen's stochastic HNODE (sto_forcing.OUForcing, EXP62 step 3c / EXP64) without
+    Fourier pairs: one amplitude a and memory tau (frames) per state dimension. The unit AR(1) state rides on the slow
+    channel of the rollout contract (init_slow / step_slow, z (B, dim)), eta = a sd_a z is added to N_theta's output in
+    every cell of the step's window. sd_a (buffer) is the per-dimension std of the one-step acceleration of the training
+    frames in the drift's time units; a is capped at amax (in sd_a), tau in [0.5, taumax] frames. n_eps 0."""
+
+    def __init__(self, dim=18, n_geo=0, drift=None, init_a=0.1, tau=4.0, amax=1.0, taumax=64.0):
+        super().__init__()
+        self.dim, self.n_geo, self.n_eps, self.n_slow = int(dim), int(n_geo), 0, int(dim)
+        dk = dict(drift or {})
+        dk.pop("n_eps", None)
+        self.drift = HNODEDrift(self.dim, self.n_geo, **dk)
+        self.amax, self.taumax, self.init_a, self.tau0 = float(amax), float(taumax), float(init_a), float(tau)
+        self.register_buffer("sd_a", torch.ones(self.dim))
+        self.log_a = nn.Parameter(torch.full((self.dim,), math.log(init_a)))
+        self.log_tau = nn.Parameter(torch.full((self.dim,), math.log(tau)))
+
+    @property
+    def kwargs(self):
+        dk = {k: v for k, v in self.drift.kwargs.items() if k not in ("dim", "n_geo")}
+        return dict(dim=self.dim, n_geo=self.n_geo, drift=dk, init_a=self.init_a, tau=self.tau0, amax=self.amax, taumax=self.taumax)
+
+    def clamp_(self):
+        with torch.no_grad():
+            if self.amax > 0:
+                self.log_a.clamp_(max=math.log(self.amax))
+            self.log_tau.clamp_(math.log(0.5), math.log(self.taumax))
+
+    def rho(self):
+        return torch.exp(-torch.exp(-self.log_tau))
+
+    def init_slow(self, B, gen=None, device=None, dtype=torch.float32, zero=False):
+        if zero:
+            return torch.zeros(B, self.dim, device=device, dtype=dtype)
+        return torch.randn(B, self.dim, generator=gen, device=device, dtype=dtype)
+
+    def step_slow(self, z, gen=None, xi=None):
+        rho = self.rho().to(z.dtype)
+        if xi is None:
+            xi = torch.randn(z.shape, generator=gen, device=z.device, dtype=z.dtype)
+        return rho * z + (1 - rho ** 2).clamp(min=0).sqrt() * xi
+
+    def forward(self, s, s_prev, eps, geo=None, z=None):
+        if z is None:
+            raise ValueError("HNODEOUStep needs z (use rollout, or init_slow / step_slow)")
+        eta = (self.log_a.exp() * self.sd_a).to(z.dtype) * z  # (B, dim), constant over the window's cells
+        self.drift.eta = eta.unsqueeze(1).expand(-1, self.drift.cells, -1)
+        try:
+            return self.drift(s, s_prev, geo)
+        finally:
+            self.drift.eta = None
+
+    def summary(self):
+        with torch.no_grad():
+            a, t = self.log_a.exp(), self.log_tau.exp()
+            return (f"ou a/sd_a median {a.median().item():.3f} [{a.min().item():.3f}, {a.max().item():.3f}] (cap {self.amax:g}, "
+                    f"{int((a >= self.amax * 0.999).sum())} at cap) tau median {t.median().item():.2f} [{t.min().item():.2f}, {t.max().item():.2f}] frames")
+
+    rollout = StochStep.rollout
+
+
+KINDS = {"stoch_step": StochStep, "var": LatentVAR, "hnode_step": HNODEStep, "hybrid_step": HybridStep, "hnode_ou": HNODEOUStep}
+
+
+def gamma_column(bounds_file, run_paths, mu=None, sd=None):
+    """-hnode-ae3 step-5 option 2 (user 2026-10-31 "both"): each run's stage-2 growth rate gamma from a stage-bounds file
+    (config/stages/bounds-c3-all.json, entries keyed by "run" = <reference dir>/<run>), z-scored with (mu, sd) (default: over
+    the file's runs that have one), as an extra conditioning column after the geometry. A run without a gamma (not
+    four-stage) gets 0, the mean; a run missing from the file is an error. Returns (column (len(run_paths),), mu, sd)."""
+    import json
+    by = {v["run"]: v.get("gamma") for v in json.load(open(bounds_file)).values()}
+    g = np.array([x for x in by.values() if x is not None], np.float64)
+    mu = float(g.mean()) if mu is None else float(mu)
+    sd = float(g.std()) if sd is None else float(sd)
+    col = []
+    for p in run_paths:
+        key = "/".join(os.path.normpath(str(p)).split("/")[-2:])
+        if key not in by:
+            raise KeyError(f"{bounds_file}: no entry for {key}")
+        col.append(0.0 if by[key] is None else (by[key] - mu) / sd)
+    return np.asarray(col, np.float32), mu, sd
+
+
+def insert_geo_column(ck, dim):
+    """Widen a stoch_step checkpoint's input layer by one zero-weight conditioning column at the end of the geometry block
+    (inputs [s, v, geo, eps, ...]), so the widened model starts as the old one; n_geo + 1 in ck["model"]. In place."""
+    if ck["kind"] != "stoch_step":
+        raise SystemExit(f"insert_geo_column: kind {ck['kind']} (stoch_step only)")
+    col = 2 * dim + int(ck["model"]["n_geo"])
+    for key in ("state", "raw_state"):
+        st = ck.get(key)
+        if st is not None:
+            w = st["inp.weight"]
+            st["inp.weight"] = torch.cat([w[:, :col], w.new_zeros(w.shape[0], 1), w[:, col:]], 1)
+    ck["model"] = dict(ck["model"], n_geo=int(ck["model"]["n_geo"]) + 1)
+    return ck
 
 
 def save_latent_model(path, model, kind, pca, epoch=0, args=None, **extra):
