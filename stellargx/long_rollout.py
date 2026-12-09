@@ -41,7 +41,6 @@ Models (--model)
                             The preset's frame_stride must equal the model's (its step is its
                             training dt); the run set may differ (config/data-ONE-s4.yaml rolls
                             the stride-4 C3XS models on run ONE).
-  gyroswin:<dir>:<tag>      script/gyroswin_gx.py checkpoint <dir>/ckpt-<tag>.pt (as its predict)
   lat:<dir>[:<ckpt.pt>]     latent-step model of src/latent_models.py (stoch_step or var; <dir>/best_stats.pt
                             unless a file is named) on the state of src/latent_state.py, started from the
                             frozen bottleneck AE's encoding of the window's last two frames (--ae <AE run
@@ -172,7 +171,7 @@ def truth(args):
 
 # ---------------------------------------------------------------- roll
 def from_model_complex_torch(X, nsp):
-    """Torch version of gyroswin_gx.from_model_complex (same FFT conventions)."""
+    """Torch version of gx_layout.from_model_complex (same FFT conventions)."""
     import torch
 
     X = X.reshape(nsp, 4, *X.shape[1:]).double()
@@ -226,65 +225,6 @@ def gx_stepper(spec, window, dev, steps):
                 pred, _ = lit._forward_with_residual(win, geo=geo)
                 win = torch.cat([win[:, 1:], pred.unsqueeze(1)], dim=1)
                 yield k, pred[0] * sc
-
-
-def gyroswin_stepper(spec, window, dev, steps):
-    """Yields (k, physical frame on dev): GyroSwin rolled from the window's last frame (as its predict)."""
-    import torch
-    from stellargx import gx_layout as gs
-
-    d_out, tag = spec.rsplit(":", 1)
-    d = np.load(os.path.join(d_out, "data.npz"))
-    ck = torch.load(os.path.join(d_out, f"ckpt-{tag}.pt"), map_location="cpu", weights_only=False)
-    gs.set_layout(str(d["layout"]) if "layout" in d.files else "complex")
-    if gs.LAYOUT != "complex":
-        raise SystemExit("only the complex layout is handled")
-    res = tuple(np.load(os.path.join(d_out, "frames.npy"), mmap_mode="r").shape[2:])
-    model, cond = gs.build_model(dim=ck["args"]["dim"], res=res)
-    model.load_state_dict(ck["model"])
-    model.to(dev).eval()
-    xm = torch.as_tensor(d["x_mean"], dtype=torch.float32, device=dev)
-    xs = torch.as_tensor(d["x_std"], dtype=torch.float32, device=dev)
-    geo = torch.as_tensor(d["geo"][0].reshape(1, -1), dtype=torch.float32, device=dev)  # the vector it trained with
-    kw = {c: geo[:, j : j + 1] for j, c in enumerate(cond)}
-    delta = ck["args"].get("predict_delta")
-    dsc = torch.as_tensor(np.asarray(ck["delta_scale"]), dtype=torch.float32, device=dev) if delta else None
-    cur = (torch.as_tensor(gs.to_model(window[-1].numpy()), device=dev) - xm) / xs
-    print(f"  GyroSwin {tag}: epoch {ck['epoch']}, predict_delta {delta}", flush=True)
-    with torch.no_grad():
-        for k in range(steps):
-            with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
-                out = model(cur[None], **kw)
-            o = out["df"].float()[0]
-            cur = cur + o * dsc if delta else o
-            yield k, from_model_complex_torch(cur * xs + xm, gs.NSP)
-
-
-def gswin_stepper(spec, window, dev, steps, dt_step):
-    """Yields (k, physical frame on dev): the multi-run GyroSwin of -hnode (task card 2026-11-16 R7) through ITS
-    script/gyroswin_gx.py (env GSWIN_GX = that file, imported read-only; its shim, pylib and upstream clone first on
-    PYTHONPATH), load_stepper(<dir>, <tag>): one deterministic step of info['dt'] time units from the window's last frame,
-    conditioned on the run's 12 raw geometry features z-scored with its training runs' statistics."""
-    import importlib.util
-
-    d_out, tag = spec.rsplit(":", 1)
-    sp = importlib.util.spec_from_file_location("gyroswin_gx_hnode", os.environ["GSWIN_GX"])
-    gs = importlib.util.module_from_spec(sp)
-    path0 = list(sys.path)  # its import puts -hnode's src / script first on sys.path: undone after the model is built
-    sp.loader.exec_module(gs)
-    step, geo_of, info = gs.load_stepper(d_out, tag, dev)
-    sys.path[:] = path0
-    if dt_step is None or abs(info["dt"] - dt_step) > 1e-6:
-        raise SystemExit(f"gswin: the model's step is {info['dt']} time units; pass --dt-step {info['dt']}")
-    if _S.get("geo_raw") is None:
-        raise SystemExit("gswin: the preset's data module gives no meta['geo_raw']")
-    geo = geo_of(np.asarray(_S["geo_raw"]))
-    G = window[-1].to(dev).float()
-    print(f"  GyroSwin {d_out}:{tag}: epoch {info['epoch']}, step {info['dt']} units, {len(info['run_paths'])} training runs "
-          f"(this run {'among' if os.path.normpath(_S['run_path']) in [os.path.normpath(q) for q in info['run_paths']] else 'not among'} them)", flush=True)
-    for k in range(steps):
-        G = step(G, geo)
-        yield k, G
 
 
 def ae_geo(ae_dir, run_path, dev, raw=None):
@@ -515,7 +455,7 @@ def roll(args):
 
     rank, world = int(os.environ.get("SLURM_PROCID", 0)), int(os.environ.get("SLURM_NTASKS", 1))
     kind, spec = args.model.split(":", 1)
-    if kind not in ("gx", "gyroswin", "gswin", "lat"):
+    if kind not in ("gx", "lat"):
         raise SystemExit(f"unknown model kind {kind!r} in {args.model}")
     preset = args.preset
     M = max(1, int(args.members)) if kind == "lat" else 1
@@ -566,7 +506,7 @@ def roll(args):
     _S["meta_t"] = {k: (torch.as_tensor(np.asarray(v))[None] if k == "geo" else v) for k, v in meta_t.items()}
     setup_physics(meta)
     dt = float(times[1] - times[0])
-    if args.dt_step is not None:  # a model whose step is not the preset's frame spacing (gswin: 2.0 units on a 0.5-unit preset)
+    if args.dt_step is not None:  # a model whose step is not the preset's frame spacing 
         dt = float(args.dt_step)
     t_end = float(times[k_end])
     _S.update(run_path=meta["path"], geo_raw=meta.get("geo_raw"), window=widx, t_end=t_end, latent=None)
@@ -582,10 +522,6 @@ def roll(args):
     _, Q0, S0 = _physics((-1, G0))
     if kind == "gx":
         stepper = gx_stepper(spec, window, dev, args.steps)
-    elif kind == "gyroswin":
-        stepper = gyroswin_stepper(spec, window, dev, args.steps)
-    elif kind == "gswin":
-        stepper = gswin_stepper(spec, window, dev, args.steps, args.dt_step)
     else:
         stepper = lat_stepper(spec, window, dev, args.steps, args, member, args.seed)
     rms, zon, snaps, snap_k, phys = [], [], [], [], {}
@@ -631,7 +567,7 @@ def roll(args):
     extra = dict(member=member, seed=int(args.seed), kind=kind)
     if args.store_latent and _S.get("latent"):
         extra["latent"] = np.asarray(_S["latent"], np.float32)  # (steps, dim) rolled state
-    fname = f"w{widx}_m{member}.npz" if kind in ("lat", "gswin") else f"w{rank}.npz"
+    fname = f"w{widx}_m{member}.npz" if kind == "lat" else f"w{rank}.npz"
     np.savez(os.path.join(args.out, fname), model=args.model, split=name, offset=off, frame=k_end, t_end=t_end,
              dt=dt, steps=len(rms), blowup=blow, rms=np.stack(rms), zonal=np.stack(zon),
              phys_k=ks, Q=np.stack([phys[k][0] for k in ks]), S=np.stack([phys[k][1] for k in ks]),
@@ -939,7 +875,7 @@ def main():
     ap.add_argument("--preset", default="config/data-ONE.yaml")
     ap.add_argument("--out")
     ap.add_argument("--workers", type=int, default=12, help="CPU processes for the field solves (per rank)")
-    ap.add_argument("--model", help="gx:logs/gx-vit/<EXPID>, gyroswin:<dir>:<tag> or lat:<dir>[:<ckpt.pt>]")
+    ap.add_argument("--model", help="gx:<autoencoder run dir> or lat:<dir>[:<ckpt.pt>]")
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--ae", help="lat: the frozen bottleneck AE run dir (encoder, bottleneck and frozen decoder)")
     ap.add_argument("--dec", default="frozen", help="lat: 'frozen' (the AE's decoder) or a decoder.pt with a noise head")
@@ -958,7 +894,7 @@ def main():
     ap.add_argument("--min-start-frame", type=int, default=None, help="roll --start-times: earliest start frame (default PAD = 10; 1 for the latent step's stage-1 starts)")
     ap.add_argument("--start-times", type=float, nargs="*", default=None, help="roll: explicit start times instead of the split / offset rule (one window each; files say split 't', offset = the time)")
     ap.add_argument("--blowup-ref", default=None, help="roll: truth.npz whose 99th-percentile per-species RMS (x --blowup) is the blow-up limit, instead of the start frame's RMS")
-    ap.add_argument("--dt-step", type=float, default=None, help="roll: time units per model step when it is not the preset's frame spacing (gswin)")
+    ap.add_argument("--dt-step", type=float, default=None, help="roll: time units per model step when it is not the preset's frame spacing")
     ap.add_argument("--phys-every", type=int, default=2)
     ap.add_argument("--snap-every", type=int, default=100)
     ap.add_argument("--max-pending", type=int, default=24)
