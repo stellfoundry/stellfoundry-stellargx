@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stellfoundry-stellargx"
+version = "0.1.0.dev0"
+description = "StellarGX: generative surrogate of kinetic-electron gyrokinetic turbulence for stellarators"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "lightning>=2.4",
+    "numpy",
+    "pyyaml",
+    "xarray",
+    "netCDF4",
+    "natsort",
+    "tqdm",
+    "pandas",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+eval = ["scikit-learn"]
+dist = ["mpi4py"]  # DDStore (pyddstore) is installed separately: https://github.com/ORNL/DDStore
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["stellargx*"]

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Model weights, data, and other binaries are never committed
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.npy
+*.nc
+*.h5
+*.hdf5
+*.pkl
+*.png
+*.pdf
+*.so
+
+# Run outputs
+logs/
+lightning_logs/
+outputs/
