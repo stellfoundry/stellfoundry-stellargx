@@ -7,6 +7,12 @@ name = "stellfoundry-stellargx"
 version = "0.1.0.dev0"
 description = "StellarGX: generative surrogate of kinetic-electron gyrokinetic turbulence for stellarators"
 readme = "README.md"
+license = {text = "MIT"}
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.4",

@@ -1,0 +1,28 @@
+StellarGX
+Part of the StellFoundry project (https://stellfoundry.pppl.gov).
+
+Copyright (c) 2026, the StellFoundry project contributors. Licensed under the
+MIT License (see LICENSE). Each contributing institution retains the
+rights to its own contributions.
+
+Contributing institutions:
+  Oak Ridge National Laboratory (UT-Battelle, LLC)
+  California Institute of Technology
+  Princeton Plasma Physics Laboratory (Princeton University)
+  University of Pennsylvania
+  University of Maryland
+
+Funding:
+  This work is supported by the U.S. Department of Energy under
+  DE-AC02-09CH11466 (High-fidelity Digital Models for Fusion Pilot Plant
+  Design, StellFoundry), a project of the Scientific Discovery through
+  Advanced Computing (SciDAC) program.
+  This research used resources of the Oak Ridge Leadership Computing Facility
+  at the Oak Ridge National Laboratory, which is supported by the Office of
+  Science of the U.S. Department of Energy under Contract No. DE-AC05-00OR22725.
+
+Third-party software:
+  HNODE (hybrid neural ODE) is not part of this repository and is not covered
+  by this license; it is obtained separately from its authors under its own
+  terms (see README.md, "External dependencies"). GX, DESC, VMEC and DDStore
+  are external dependencies under their own licenses.

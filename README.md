@@ -9,8 +9,9 @@ correlation times are compared with GX.
 This repository contains the source code for training and evaluating StellarGX, as described in the PASC '27 paper
 *StellarGX: Surrogate Modeling of Kinetic-Electron Gyrokinetic Turbulence for Stellarators*.
 
-> **Status: pre-release.** The code is being prepared for an open-source release. The license will be added after
-> institutional release approval.
+StellarGX is part of the [StellFoundry](https://stellfoundry.pppl.gov) project, a DOE SciDAC collaboration.
+
+> **Status: pre-release.** The code is being prepared for its open-source release.
 
 ## What is and is not included
 
@@ -117,3 +118,17 @@ tests/              CPU smoke tests
 ## Citation
 
 If you use this code, please cite the PASC '27 paper (citation details will be added on publication).
+
+## License
+
+MIT License; see [LICENSE](LICENSE). Copyright (c) 2026, the StellFoundry project contributors; the
+contributing institutions and funding are listed in [NOTICE](NOTICE). HNODE is not covered by this license (see
+"External dependencies").
+
+## Acknowledgments
+
+This work is supported by the U.S. Department of Energy under DE-AC02-09CH11466 (High-fidelity Digital Models for
+Fusion Pilot Plant Design, StellFoundry), a project of the Scientific Discovery through Advanced Computing (SciDAC)
+program. This research used resources of the Oak Ridge Leadership Computing Facility at the Oak Ridge National
+Laboratory, which is supported by the Office of Science of the U.S. Department of Energy under Contract
+No. DE-AC05-00OR22725.
