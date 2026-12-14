@@ -72,17 +72,17 @@ fair CRPS / energy scores over members, selected by 1000-step latent statistics.
          Checkpoints: last.pt (with optimizer state), best_stats.pt (score c), best_val.pt (loss a); log.txt.
   gate   load a checkpoint, run (c) and (b) and print the E2a gate table of PROB-PLAN.md section 5.
 
-Data (written by script/prep_one_latent.py): <data>/states.npz with s (T, dim) float32, u, ls, t (T,) float64,
+Data (written by stellargx/prep_one_latent.py): <data>/states.npz with s (T, dim) float32, u, ls, t (T,) float64,
 split (T,) str in {train, val, test}, run (T,) int, optionally geo (n_runs, n_geo) with run_index (n_runs,) and
 run_path (ONE is the run whose run_path equals `path`; in a single-run file it is that run);
 <data>/pca.pt = torch.save(latent_state.pca_to_torch_dict(pca)). dim = n_pc + nsp; the last nsp dimensions are
 the standardized log scales.
 
 Usage:
-  python script/latent_step.py fit  --out latent_step/one-crps
-  python script/latent_step.py fit  --out latent_step/one-det  --det
-  python script/latent_step.py fit  --out latent_step/c3xs-crps --all-runs
-  python script/latent_step.py gate --out latent_step/one-crps --ckpt best_stats.pt --starts 16 --members 4 --steps 1000
+  python -m stellargx.latent_step fit  --out latent_step/one-crps
+  python -m stellargx.latent_step fit  --out latent_step/one-det  --det
+  python -m stellargx.latent_step fit  --out latent_step/c3xs-crps --all-runs
+  python -m stellargx.latent_step gate --out latent_step/one-crps --ckpt best_stats.pt --starts 16 --members 4 --steps 1000
 """
 
 import argparse
@@ -215,7 +215,7 @@ LS_IN_S4 = False  # set while a stage-4 term rolls (stat_part tag 2, phys_loss);
 
 
 def ls_offset(B, S):
-    """-ae2 b9c9edf (card 2026-11-16 item 4), ported -ae3 2026-11-19 (card 11-16 third round, R3): a random constant per training
+    """A random constant per training
     trajectory on the amplitude dims of the state, N(0, sd^2) per species with sd = --ls-offset-sd log units (/ sigma_l in state
     units), as a centre wrong by that much gives the stepper. The rollout starts from the shifted frames and its output is shifted
     back before every loss, so each target keeps its physical value. Here it covers every training rollout: the stage-4 and early
@@ -262,7 +262,7 @@ def rollout_loss(model, S, G, st, H, M, det, lam_es, lam_t, eps_fn=None, return_
 
 
 def growth_loss(traj, true, m2, n_min, col, s0):
-    """-hnode-ae3 growth term (user 2026-11-01 "A + B"): per transient window, the least-squares slope of state column col (the ion
+    """Growth term: per transient window, the least-squares slope of state column col (the ion
     log scale, ln RMS up to sigma_l) over its stage-2 target frames m2 (B, H), for every member and for the truth, as gate 5
     measures growth (stage_score.py: slope of ln RMS of the ion field over the linear phase). Loss: mean |s_member - s_true| /
     (|s_true| + s0) over windows with >= n_min stage-2 frames. Returns (loss, mean member / truth slope ratio) or (None, None)."""
@@ -360,7 +360,7 @@ def _physops_source(c):
 
 
 def physops_file_for(run_path):
-    """gyroswin/<tag>/physops.npz of a run (script/physops_run.py; ONE's is gyroswin/one), or None."""
+    """gyroswin/<tag>/physops.npz of a run (script/physops_run.py (not included in this repository); ONE's is gyroswin/one), or None."""
     name = os.path.basename(str(run_path))
     tag = name.replace("exp-n125-", "").replace("-", "").replace(".", "")
     c3xs = [os.path.join("gyroswin", f"c3xs-{tag}", "physops.npz")] if _ref_of(run_path) in (None, 21) else []  # the 16-run set is ref 21
@@ -553,7 +553,7 @@ def _stat_terms(traj, M, tg, w_dim=None, w_trend=0.0, w_q=0.0, w_mean=None, w_tr
                 w_std=1.0, w_acf=1.0, w_q_std=1.0, w_late=0.0):
     """The stat-term body on rolled trajectories traj (B, M, N, dim) against one set of targets tg. w_std / w_acf / w_q_std
     (--stat-w-std / --stat-w-acf-term / --stat-q-std, default 1) scale the std, ACF and proxy-std parts: 0 / 0 / 0 leaves the
-    mean-matching parts alone (-hnode-ae3's mean-only recipe)."""
+    mean-matching parts alone (the mean-only recipe)."""
     mean_pred = traj.mean((0, 1, 2))
     std_traj = traj.std(2).mean((0, 1)) + 1e-2 * tg["std_win"]  # per-trajectory std over time (floored at 1% of the target)
     mean_term = ((mean_pred - tg["mean"]) / tg["std"]).square()
@@ -662,7 +662,7 @@ def truth_window_std(Q, t, dt, win, tol=TOL):
 
 
 def phys_setup(args, d, pca, dev):
-    """Everything the decoded-flux term needs (--phys-dec): the frozen generative decoder (src/stoch_decoder.py
+    """Everything the decoded-flux term needs (--phys-dec): the frozen generative decoder (stellargx/stoch_decoder.py
     contract, eval, no gradients) on dev, run ONE's geometry vector as the AE saw it, the PhysOps einsums of
     gyroswin/<run>/physops.npz (float32), the state -> (u, ls) map and the truth's flux targets from
     <data>/truth_stats.npz: Q_mean, Q_std (train frames) and Q_std_win, the truth's std over windows of
@@ -673,7 +673,7 @@ def phys_setup(args, d, pca, dev):
     from stellargx.stat_losses import PhysOpsSorted
     from stellargx.stoch_decoder import ae_geo_for, decode_latent, load_stoch_decoder
     if not args.phys_ae:
-        raise SystemExit("--phys-dec needs the AE: --phys-ae <release run dir> or AE_RUN (script/stages-launch/release.sh <R>)")
+        raise SystemExit("--phys-dec needs the AE: --phys-ae <release run dir> or AE_RUN (reproduce/slurm/release.sh <R>)")
     t0 = time.time()
     lit, ck = load_stoch_decoder(args.phys_dec, dev, ae_dir=args.phys_ae)
     m = lit.model
@@ -1226,7 +1226,7 @@ class Prof:
 
 
 def dist_setup(args):
-    """-hnode-ae3 (user 2026-10-30, "use DDP ... all 8 GPUs"): one process per GPU under `srun -n8 --gpu-bind=closest`.
+    """DDP: one process per GPU under `srun -n8 --gpu-bind=closest`.
     Returns (rank, world, dev). world 1 (no srun step of several tasks) is the old single-GPU path, unchanged."""
     world = int(os.environ.get("SLURM_STEP_NUM_TASKS", 1))
     if world == 1 or args.cpu:
@@ -1323,7 +1323,7 @@ def fit(args):
     st4_mask = np.asarray(d["stage"]) == 4
     stat_starts_all = starts(d, ("train",), 2, mask=st4_mask if args.stat_stage4_only else None) if stat_tg is not None else None
     early_starts = None
-    if stat_tg is not None and args.stat_early_batch > 0:  # -hnode-ae3 step-5 fix (user 2026-10-30): the stage-4 level after saturation from
+    if stat_tg is not None and args.stat_early_batch > 0:  # the stage-4 level after saturation from
         stg_, run_ = np.asarray(d["stage"]), np.asarray(d["run"])  # stage 1-3 starts (the rolls kept a memory of their start)
         first4 = {}
         for i in np.flatnonzero(stg_ == 4)[::-1]:
@@ -1476,7 +1476,7 @@ def fit(args):
         if rank and not args.global_batch:
             torch.manual_seed(args.seed + 7919 * rank)
 
-    # --global-batch (-hnode-ae3, user 2026-11-01): every rank draws the whole global batch of each term from one shared stream
+    # --global-batch: every rank draws the whole global batch of each term from one shared stream
     # (windows from rng, noise from a per-call generator seeded by (seed, epoch, step, term)), keeps its slice [a, b), and weights
     # its loss by its share; the gradients are summed. World 1 runs the same path, so 1 and 8 GPUs see the same samples and noise.
     GB = bool(args.global_batch)
@@ -2035,8 +2035,8 @@ def main():
     ap.add_argument("--lambda-stat-early", type=float, default=1.0)
     ap.add_argument("--stat-late", type=float, default=0.0, help="-hnode-ae3: weight of the late-window level term: per trajectory, the mean over the last 200 units of the stat rollout (all dims, and the flux proxy when --stat-q targets exist) against the run's mean, in std units; aims at the slow level drift")
     ap.add_argument("--stat-one-frac", type=float, default=0.0, help="16-run arm: fraction of the stat and decoded-flux batch starts drawn from run ONE (0: uniform over runs); ONE is the run the 16-run step does worst on while being the acceptance run")
-    ap.add_argument("--run-match", default="", help="train, validate and take targets only on the runs whose path holds this string (e.g. exp4-w7x_ref_21/: one reference geometry; task card 2026-11-16 R7 fairness control)")
-    ap.add_argument("--stat-over-match", default="", help="with --stat-one-frac: the oversampled starts are those of the runs whose path holds this string (e.g. tp1.0-3.0, the electron-driven runs) instead of run ONE (task card 2026-11-16 R5)")
+    ap.add_argument("--run-match", default="", help="train, validate and take targets only on the runs whose path holds this string (e.g. exp4-w7x_ref_21/: one reference geometry)")
+    ap.add_argument("--stat-over-match", default="", help="with --stat-one-frac: the oversampled starts are those of the runs whose path holds this string (e.g. tp1.0-3.0, the electron-driven runs) instead of run ONE")
     ap.add_argument("--per-run-targets", action="store_true", help="16-run arm: stat / proxy targets per run from each run's own train frames and long_rollout/<run>-truth (E3 step 1b); the stat batch is scored run by run")
     ap.add_argument("--all-runs", action="store_true", help="16-run arm: latent_step/c3xs-state, ONE oversampled to --one-frac")
     ap.add_argument("--one-run", type=int, default=1, help="run id of ONE in states.npz when it cannot be inferred (run_path == path, or a single run)")
@@ -2068,7 +2068,7 @@ def main():
     ap.add_argument("--drift-heads", type=int, default=4)
     ap.add_argument("--drift-iters", type=int, default=20, help="Newton iterations per window")
     ap.add_argument("--drift-eps-init", type=float, default=0.3, help="hnode_step with noise (option A): std of the noise columns of N_theta's z embedding at initialisation; 0.3 makes the noise ~10%% of the one-step increment on the pretrained drift (0.03: 0.3%%, 1.0: 50%%); not zero, a zero coupling is a saddle")
-    ap.add_argument("--drift-solver", choices=("auto", "dense", "block"), default="auto", help="HNODE Newton linear solve: dense (one batched LU of the full window system) or block (the HNODE repo's slab-by-slab solve, same result to round-off; for large states, e.g. the no-PCA 258 / 514 numbers); auto (user 2026-11-08: \"using dense as default. use block for dim > 64\") = block when the state has more than 64 numbers, else dense")
+    ap.add_argument("--drift-solver", choices=("auto", "dense", "block"), default="auto", help="HNODE Newton linear solve: dense (one batched LU of the full window system) or block (the HNODE repo's slab-by-slab solve, same result to round-off; for large states, e.g. the no-PCA 258 / 514 numbers); auto = block when the state has more than 64 numbers, else dense")
     ap.add_argument("--drift-tol", type=float, default=1e-8, help="Newton residual tolerance, relative to max(1, max|state|) (float64; 1e-10 absolute hit the rounding floor and ran every window to 20 iterations)")
     # model
     ap.add_argument("--n-eps", type=int, default=16)
@@ -2128,7 +2128,7 @@ def main():
     ap.add_argument("--stat-corr", type=float, default=0.0, help="weight of the member-correlation term of the stat rollouts: the signed pairwise correlation of the members' fluctuations (own time mean removed) per dim after the burn, squared; half the weight on the 16 PCs, half on the 2 amplitude dims. Unlike --stat-spread / --stat-decorr it is blind to level offsets and to the amplitude, and the amplitude dims are not diluted by the PCs")
     ap.add_argument("--stat-trend-ls", type=float, default=0.0, help="weight of the pooled amplitude drift term: the log-scale dims' mean over the first vs the last 200 units of the stat window (pooled over starts and members), squared in std units; the in-loop 'trend'")
     # decoded-flux statistics term (phase 2): the frozen generative decoder + PhysOps inside the latent trainer
-    ap.add_argument("--phys-dec", default=None, help="decoder.pt of src/stoch_decoder.py: lambda_phys x L_phys (decoded-flux mean / per-trajectory std "
+    ap.add_argument("--phys-dec", default=None, help="decoder.pt of stellargx/stoch_decoder.py: lambda_phys x L_phys (decoded-flux mean / per-trajectory std "
                     "of free rollouts vs the truth) and the decoded Q of the EMA model in the evaluation line and the stats score")
     ap.add_argument("--lambda-phys", type=float, default=0.0)
     ap.add_argument("--phys-steps", type=int, default=8, help="decoded time samples per trajectory, evenly spaced after --stat-burn")
@@ -2139,7 +2139,7 @@ def main():
                     "(default: a fresh xi per frame, whose noise then supplies part of the per-trajectory std)")
     ap.add_argument("--ops-cache", type=int, default=0, help="--per-run-targets: per-run operators kept on the GPU (LRU; 0: all "
                     "up to 64 runs, else 16); each ~258 MB, loaded on first use")
-    ap.add_argument("--phys-ae", default=os.environ.get("AE_RUN"), help="AE run directory of the decoder (default: $AE_RUN, the release of script/stages-launch/release.sh)")
+    ap.add_argument("--phys-ae", default=os.environ.get("AE_RUN"), help="AE run directory of the decoder (default: $AE_RUN, the release of reproduce/slurm/release.sh)")
     ap.add_argument("--phys-ops", default="gyroswin/one/physops.npz")
     ap.add_argument("--phys-truth", default="long_rollout/one-truth/truth.npz", help="run path fallback when states.npz has none")
     ap.add_argument("--phys-chunk", type=int, default=8, help="frames per decode call (each under torch.utils.checkpoint)")

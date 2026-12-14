@@ -33,10 +33,10 @@ Stages
            CRPS. --decoder untouched = the frozen fluxfix2 decoder (reference row). -> oracle*.json
   check    u of a few data-module frames vs the probe latents (rel 1e-3) on the running device.
 
-Usage (see job-stoch-decoder.sh)
-  srun -n 32 python src/stoch_decoder.py fit --ae logs/gx-vit/<fluxfix2> --out stoch_decoder/stoch [--det]
-  python src/stoch_decoder.py oracle --decoder stoch_decoder/stoch/decoder.pt --members 4 [--xi-rho 0.9] [--pca16]
-  python src/stoch_decoder.py oracle --decoder untouched --limit 3 --members 2 --cpu
+Usage (see job-stoch-decoder.sh (not included in this repository))
+  srun -n 32 python -m stellargx.stoch_decoder fit --ae logs/gx-vit/<fluxfix2> --out stoch_decoder/stoch [--det]
+  python -m stellargx.stoch_decoder oracle --decoder stoch_decoder/stoch/decoder.pt --members 4 [--xi-rho 0.9] [--pca16]
+  python -m stellargx.stoch_decoder oracle --decoder untouched --limit 3 --members 2 --cpu
 """
 
 import argparse
@@ -58,7 +58,7 @@ import yaml  # noqa: E402
 from stellargx.stat_losses import (_SIGMA_Q, PhysOpsSorted, fcrps, fes, frame_rms, physics_of, repeat_meta,  # noqa: E402
                          slice_es, zonal_share)
 
-AE_DEFAULT = os.environ.get("AE_RUN")  # the release run dir (script/stages-launch/release.sh <R>); no built-in default (-ae2 2026-10-22)
+AE_DEFAULT = os.environ.get("AE_RUN")  # the release run dir (reproduce/slurm/release.sh <R>); no built-in default (-ae2 2026-10-22)
 PROBE_DEFAULT = "latent_probe/aebn-bn256-cb-fluxfix2/run_01.npz"
 TRUTH_DEFAULT = "long_rollout/one-truth/truth.npz"
 PHYSOPS_DEFAULT = "gyroswin/one/physops.npz"
@@ -108,7 +108,7 @@ def ae_data_module(ae_dir, preset=None, runs_from_preset=False, **over):
         if pd.get("t_range"):  # a full-run preset (STAGES-PLAN): every stage, no stage table and no drift filter
             dc["stages_csv"], dc["max_drift"] = None, None
         if runs_from_preset:  # the preset's runs instead of the AE's (step 3, 2026-10-11): their geometry must be
-            # z-scored with the AE's statistics (data.geo_norm, script/geo_norm.py), not over the preset's own runs
+            # z-scored with the AE's statistics (data.geo_norm, reproduce/pipeline/geo_norm.py), not over the preset's own runs
             if not pd.get("geo_norm"):
                 raise SystemExit(f"{preset} changes the run set: it must set data.geo_norm (the AE's geometry statistics)")
             dc.update({k: pd[k] for k in ("expdir_glob_patterns", "restart_glob", "geom_glob", "geo_norm") if k in pd})
@@ -131,7 +131,7 @@ def one_data_module(preset="config/data-ONE.yaml", **over):
 def ae_geo_for(ae_dir, run_path, raw=None):
     """The AE's geometry vector of one run: meta['geo'] is z-scored across the runs of the data module
     that produced it, so the ONE-only module gives zeros and the AE's own (16-run) module must be built
-    (as script/latent_hnode.py geo_of does) for u to match the probe latents. A run outside the AE's runs
+    (as stellargx/latent_hnode.py geo_of does) for u to match the probe latents. A run outside the AE's runs
     (2026-10-11, held-out test) needs its raw 12-vector `raw` (meta['geo_raw'] of any module that holds the run,
     distdataset.compute_geo_features), which is z-scored with the AE module's own mean / std: the same lines as
     distdataset.attach_geo_conditioning, which stores those statistics nowhere else (long_rollout.ae_geo does the same)."""
@@ -178,7 +178,7 @@ def preset_geo_raw(preset, run_path):
 
 
 def grid_crop(model):
-    """(grid_shape, crop_shape) that decode() needs for a whole frame (script/latent_hnode.py 259-262)."""
+    """(grid_shape, crop_shape) that decode() needs for a whole frame (stellargx/latent_hnode.py 259-262)."""
     crop = (int(model.ntheta), int(model.kx), int(model.ky))
     grid = tuple(math.ceil(n / p) for n, p in zip(crop, model.patch_embed.patch_size))
     return grid, crop
@@ -306,7 +306,7 @@ class LitStochDecoder(L.LightningModule):
         self._t_steps = []
         # --gan cnn | vit (2026-11-06): the discriminator lives OUTSIDE the module's parameters (object.__setattr__), so Lightning's DDP
         # and optimizer see only the decoder; its own Adam steps inside training_step on detached fakes, with its gradients
-        # all-reduced by hand (src/gan_disc.py)
+        # all-reduced by hand (stellargx/gan_disc.py)
         object.__setattr__(self, "_disc", None)
         object.__setattr__(self, "_dopt", None)
         object.__setattr__(self, "_disc_ck", None)
@@ -901,7 +901,7 @@ def main():
     ap.add_argument("--s-lowk", type=float, default=1.0, help="weight of k_y bins 0-6 in the spectrum energy score (mean weight 1)")
     ap.add_argument("--ema-warmup", type=int, default=10, help="EMA decay ramp min(ema, (1+step)/(warmup+step)); 0 = off")
     ap.add_argument("--lr", type=float, default=1e-4)
-    ap.add_argument("--gan", choices=("", "cnn", "vit"), default="", help="fit: adversarial term (src/gan_disc.py): cnn = 3-D patch "
+    ap.add_argument("--gan", choices=("", "cnn", "vit"), default="", help="fit: adversarial term (stellargx/gan_disc.py): cnn = 3-D patch "
                     "discriminator on the real-space frame, vit = heads on the frozen AE encoder's tokens; both conditioned on u, RaGAN")
     ap.add_argument("--w-gan", type=float, default=0.1, help="fit --gan: weight of the generator's RaGAN loss (jhtdb-gen / Oommen et al.: 0.1)")
     ap.add_argument("--lr-d", type=float, default=1e-4, help="fit --gan: discriminator Adam learning rate (betas 0.9, 0.99)")

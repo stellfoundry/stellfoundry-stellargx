@@ -19,7 +19,7 @@ actual training config (see LitGXViT's `weights_path` loading pattern, which
 this script's model-loading mirrors).
 
 Usage:
-  PYTHONPATH=$PWD python -u src/compute_pca_basis.py \
+  PYTHONPATH=$PWD python -u stellargx/compute_pca_basis.py \
       --ckpt-dir logs/gx-vit/exp-propagator-none-gap0-geoT-5503409 \
       --out pca_basis-none-gap0-geoT.pt \
       --num-batches 200 --top-k 128
@@ -107,7 +107,7 @@ def main():
     # original multi-node training job); reused verbatim here it makes
     # GXDataModule wrap the dataset in the DDStore-backed loader on a single
     # GPU — catastrophically slow single-rank preload of the whole dataset
-    # instead of a plain DataLoader. Force it off, matching job-predict.sh's
+    # instead of a plain DataLoader. Force it off, matching job-predict.sh (not included in this repository)'s
     # own convention (--data.use_ddstore=false) for single-GPU eval/inference.
     data_cfg["use_ddstore"] = False
 

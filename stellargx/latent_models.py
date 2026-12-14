@@ -32,7 +32,7 @@ extra key/value tokens next to the geometry (the HNODERHS z path), so it sits in
 by the implicit solve over the window rather than added to the state); HybridStep adds StochStep's residual (option B of the plan):
     s_{t+1} = D(s_t, s_{t-1}, geo) + sigma_inc * f(s_t, v_t, geo, eps)        (D = the HNODE one-frame advance)
 with the residual's output layer zero-initialised, so a hybrid step starts as the pure drift. The drift's parameters
-can be frozen (B-frozen) or trained at a smaller learning rate (B-tuned); see script/latent_step.py --drift-lr-mult.
+can be frozen (B-frozen) or trained at a smaller learning rate (B-tuned); see stellargx/latent_step.py --drift-lr-mult.
 
 Checkpoints (torch.save of a dict): {"kind": "stoch_step" | "var" | "hnode_step" | "hybrid_step" | "hnode_ou", "model": <constructor kwargs>,
 "state": state_dict, "pca": <pca dict, see latent_state.py>, "epoch": int, "args": dict, ...}.
@@ -287,7 +287,7 @@ class _ForcedRHS:
 
 class HNODEStep(nn.Module):
     """The HNODE drift alone with the latent-step contract (eps ignored, n_eps 0): the deterministic pretrain
-    (script/latent_step.py --det --kind hnode_step) and the drift checkpoint of HybridStep (--drift-ckpt)."""
+    (stellargx/latent_step.py --det --kind hnode_step) and the drift checkpoint of HybridStep (--drift-ckpt)."""
 
     def __init__(self, dim=18, n_geo=0, n_eps=0, drift=None):
         super().__init__()
@@ -362,7 +362,7 @@ class LatentVAR(nn.Module):
         self.A2 = nn.Parameter(torch.zeros(dim, dim))
         self.c = nn.Parameter(torch.zeros(dim))
         self.L = nn.Parameter(torch.eye(dim))  # noise Cholesky factor (lower triangular)
-        if self.n_geo:  # linear geometry term (multi-run fits, card 2026-11-16 R1): + G geo
+        if self.n_geo:  # linear geometry term (multi-run fits): + G geo
             self.G = nn.Parameter(torch.zeros(dim, self.n_geo))
 
     @property
@@ -379,7 +379,7 @@ class LatentVAR(nn.Module):
 
 
 class HNODEOUStep(nn.Module):
-    """-hnode-ae3 (AE3-NOTE-hnode-ou.md from -ae2): the HNODE drift plus a learned per-dimension AR(1) (discretised OU)
+    """The HNODE drift plus a learned per-dimension AR(1) (discretised OU)
     forcing on the acceleration, jhtdb-gen's stochastic HNODE (sto_forcing.OUForcing, EXP62 step 3c / EXP64) without
     Fourier pairs: one amplitude a and memory tau (frames) per state dimension. The unit AR(1) state rides on the slow
     channel of the rollout contract (init_slow / step_slow, z (B, dim)), eta = a sd_a z is added to N_theta's output in
@@ -445,7 +445,7 @@ KINDS = {"stoch_step": StochStep, "var": LatentVAR, "hnode_step": HNODEStep, "hy
 
 
 def gamma_column(bounds_file, run_paths, mu=None, sd=None):
-    """-hnode-ae3 step-5 option 2 (user 2026-10-31 "both"): each run's stage-2 growth rate gamma from a stage-bounds file
+    """Each run's stage-2 growth rate gamma from a stage-bounds file
     (config/stages/bounds-c3-all.json, entries keyed by "run" = <reference dir>/<run>), z-scored with (mu, sd) (default: over
     the file's runs that have one), as an extra conditioning column after the geometry. A run without a gamma (not
     four-stage) gets 0, the mean; a run missing from the file is an error. Returns (column (len(run_paths),), mu, sd)."""

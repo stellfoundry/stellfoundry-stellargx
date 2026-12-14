@@ -11,7 +11,7 @@ ending at t, normalized per window as in training, giving z(t) (N x E) and the
 propagator state L(t) = lift(z(t)). Also, on test-block frames, the
 autoencoder's reconstruction ceiling: decode(z) and decode(project(L)) are
 denormalized and their heat flux Q_s and |phi|^2 k_y spectrum computed with the
-field solve of script/physics_scores.py, next to the true frame's. Writes
+field solve of stellargx/physics_scores.py, next to the true frame's. Writes
 <out>/run_<e>.npz.
 
 Stage `probe` (CPU): with the model's train/val/test blocks (data.split_by=block),
@@ -32,9 +32,9 @@ fits propagators on train-block pairs and scores them on test-block pairs:
 Writes <out>/probe.json and prints a summary.
 
 Usage:
-  srun -n 8 python script/latent_probe.py encode --ckpt-dir logs/gx-vit/<run> --out latent_probe/<name>
-  python script/latent_probe.py probe --out latent_probe/<name>
-On a compute node: CKPT=logs/gx-vit/<run> NAME=<name> sbatch job-latent-probe.sh
+  srun -n 8 python -m stellargx.latent_probe encode --ckpt-dir logs/gx-vit/<run> --out latent_probe/<name>
+  python -m stellargx.latent_probe probe --out latent_probe/<name>
+On a compute node: CKPT=logs/gx-vit/<run> NAME=<name> sbatch job-latent-probe.sh (not included in this repository)
 """
 
 import argparse

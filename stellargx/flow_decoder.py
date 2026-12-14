@@ -20,7 +20,7 @@ CorrDiff: deterministic large scales + generative residual).
         temporally coherent fine scales.
 
   --pod fpod/<name>/fpod_basis.npz (frozen Fourier-POD instead of the autoencoder): u = the
-        coefficients of the top --pod-modes (k, mode) pairs of script/fpod_gx.py (2 real numbers
+        coefficients of the top --pod-modes (k, mode) pairs of script/fpod_gx.py (not included in this repository) (2 real numbers
         each, divided by each mode's training std), D(u) = the exact projection mean + sum c v
         (never worse than the mean), so r = G - D(u) is orthogonal to the kept modes. Works in
         physical units inside (G x the loader's per-frame scale), normalized units outside.
@@ -33,9 +33,9 @@ Stages:
   evaluate  on test frames: D(u) alone vs D(u) + sampled r against the truth: heat
             flux, |phi|^2 ky spectrum, residual variance ratio; writes evaluate.json.
 
-Usage (see job-flow.sh):
-  srun ... python src/flow_decoder.py fit --ae logs/gx-vit/<bottleneck run> --out flow/<name>
-  python src/flow_decoder.py evaluate --ae logs/gx-vit/<bottleneck run> --out flow/<name>
+Usage (see job-flow.sh (not included in this repository)):
+  srun ... python -m stellargx.flow_decoder fit --ae logs/gx-vit/<bottleneck run> --out flow/<name>
+  python -m stellargx.flow_decoder evaluate --ae logs/gx-vit/<bottleneck run> --out flow/<name>
 """
 
 import argparse

@@ -2,7 +2,7 @@
 
 Reads the probe latents of the frozen bottleneck AE (latent_probe/<name>/run_01.npz: u = L (T, 256),
 per-species scale (T, 2), t), gives every frame ONE's OWN block split (long_rollout/one-truth/truth.npz;
-the probe's split column is the C3XS split), fits the state map of src/latent_state.py on the train-block
+the probe's split column is the C3XS split), fits the state map of stellargx/latent_state.py on the train-block
 frames and writes
 
   <out>/pca.pt           latent_state pca dict (u_bar, V (n_pc, 256), sigma_pc, l_bar, sigma_l, sigma_inc, n_pc, nsp)
@@ -14,19 +14,19 @@ frames and writes
                          at 8/16/24/40 units from the whole stage), acf_time_Qi, t_train.
 
 Checks (--check-frames N > 0, N frames spread over the run, each read from the GX files): (a) the GyroSwin
-PhysOps einsums (script/gyroswin_gx.py, operators gyroswin/one/physops.npz, complex G in FFT k_x order)
-reproduce truth.npz Q and S to 1e-4 relative; (b) the torch field-solve chain of src/gx_vit.py
+PhysOps einsums (stellargx/gx_layout.py, operators gyroswin/one/physops.npz, complex G in FFT k_x order)
+reproduce truth.npz Q and S to 1e-4 relative; (b) the torch field-solve chain of stellargx/gx_vit.py
 (_torch_kperp2 / _torch_field_solve / _torch_heat_and_particle_flux with the k_x roll, as
-script/ae_recon_check.py) reproduces truth.npz Q to 1e-6 relative.
+script/ae_recon_check.py (not included in this repository)) reproduces truth.npz Q to 1e-6 relative.
 
 --all-runs: all 16 probe runs (ONE first with its own split, the others with the probe's split), 32 PCs of
 all train frames, log scale centered per run (l_bar_run (16, 2) in states.npz; s uses ls - l_bar_run[run] +
 l_bar so that latent_state.from_state_np gives the per-run-centered ls), pooled within-run sigma_l, and the
 runs' 12-vector geometry geo (16, 12) (latent_hnode.geo_of, needs --ae).
 
-  python script/prep_one_latent.py --probe latent_probe/aebn-bn256-cb-fluxfix2 --run-file run_01.npz \
+  python -m stellargx.prep_one_latent --probe latent_probe/aebn-bn256-cb-fluxfix2 --run-file run_01.npz \
       --truth long_rollout/one-truth/truth.npz --out latent_step/one-state [--n-pc 16] [--check-frames 20]
-  python script/prep_one_latent.py --probe ... --truth ... --out latent_step/c3xs-state --all-runs \
+  python -m stellargx.prep_one_latent --probe ... --truth ... --out latent_step/c3xs-state --all-runs \
       --ae logs/gx-vit/<fluxfix2 run> --check-frames 0
 """
 
@@ -37,7 +37,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, ".."))
+ROOT = os.path.abspath(os.environ.get("STELLARGX_WORK", os.getcwd()))  # work directory (reproduce/paths.py)
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
@@ -381,7 +381,7 @@ def main():
     if args.common_scale and not args.pca_from:  # -ae2 2026-11-05 (full-latent test): every PC in PC 1's units, so a PC keeps its share of the variance
         pca["sigma_pc"] = np.full_like(pca["sigma_pc"], pca["sigma_pc"][0])
         print(f"--common-scale: sigma_pc = PC 1's std {float(pca['sigma_pc'][0]):.4f} for all {len(pca['sigma_pc'])} PCs (no whitening)")
-    if args.no_pca:  # -ae2 2026-11-06 (user: "'directly' means no PCA. just use 256 values from AEs"): V = identity, so state dim i is the AE's u_i,
+    if args.no_pca:  # no PCA: the bottleneck values are used directly: V = identity, so state dim i is the AE's u_i,
         # centred and divided by its own train std (no mixing of the values); every lift back to u (u_bar + (s sigma_pc) V) is unchanged
         if args.pca_from or n_pc != u.shape[1]:
             raise SystemExit(f"--no-pca needs --n-pc {u.shape[1]} and no --pca-from")

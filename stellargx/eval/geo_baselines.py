@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Geometry-only predictors and the no-model baselines for the 188-run population evaluation (TASK-CARDS-2026-11-02, -hnode-common
-items 1-2; PASC27-StellFoundry-GX/EVAL-FINDINGS-2026-11-02.md).
+"""Geometry-only predictors and the no-model baselines for the 188-run population evaluation (paper Sec. 4.3,
+tab:pop).
 
-    python script/eval-launch/geo_baselines.py [--md docs/eval/geo-baselines-2026-11-02.md]
+    python -m stellargx.eval.geo_baselines [--md docs/eval/geo-baselines-2026-11-02.md]
 
 Training set: the 1,167 runs of the XL states (l_bar_run and geo are identical in the wdfxl, swxl and dfxl states, checked
 2026-11-02), 15 geometries. Inputs per run: the 12-number geometry vector the stepper sees (geo, z-scored with aes-C3.yaml).
   1. Centre predictor: geo -> l_bar_run (mean log amplitude of stage 4, ion / electron), gradient boosting.
      Writes config/eval/centre/geo-gbm.npz in --ls-center format (run_path, run_index, l_bar_run) for the 188 runs: the
-     'geo' centring of job-eval-roll.sh (prediction from parameters, no GX history of the run).
+     'geo' centring of reproduce/slurm/job-eval-roll.sh (prediction from parameters, no GX history of the run).
   2. Flux regressor: geo -> log of the stage-4 time-mean Q_i, Q_e (truth frames t >= ss_start of bounds-c3-all.json, the
      segment the scorer's truth.Q_mean averages), gradient boosting. Scored like a rollout: error = mean |log(pred / Q_mean)|
      over the two species against score.json truth.Q_mean.
@@ -30,11 +30,11 @@ import numpy as np
 import yaml
 from sklearn.ensemble import GradientBoostingRegressor
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.abspath(os.environ.get("STELLARGX_WORK", os.getcwd()))  # work directory (reproduce/paths.py)
 from stellargx.eval import eval_suite as ES  # noqa: E402
 
 # Working directory with the latent states, stage tables, and GX truth files (layout to be documented in docs/).
-A2 = os.environ.get("STELLARGX_WORKDIR", "")
+A2 = ROOT  # the -ae2 tree of the experiments; one work directory in the release
 STATE = f"{A2}/latent_step/ae2-wdfxl-state/states.npz"
 REF_ARM = "wdfxl-ssm-oracle"  # roll logs and score files that carry the held-out geometry, oracle centre, windows, truth.Q_mean
 CK = "ep255"
@@ -145,7 +145,7 @@ def main():
     E = eval_set()
     Xe = np.stack([r["X"] for r in E])
     L = ["# Geometry-only predictors and no-model baselines on the 188 held-out runs\n",
-         f"`script/eval-launch/geo_baselines.py` (-hnode-common). Training: {ok.sum()} XL training runs, 15 geometries; gradient boosting "
+         f"`stellargx/eval/geo_baselines.py` (-hnode-common). Training: {ok.sum()} XL training runs, 15 geometries; gradient boosting "
          f"{GBM}. Inputs: the 12-number geometry vector the stepper sees. Eval: {len(E)} runs (T-shear: new shears of geometry 21; "
          "T-geo: geometries 27 and 172, unseen by every model). Errors in log units; flux error = mean |log Q| over the two species "
          "against the target named per table; 'pass' = both species' time-mean bias within 10% (the bias part of the mean gate only).\n"]
@@ -174,7 +174,7 @@ def main():
         m = np.array([r["set"] == s for r in E])
         L.append(f"| {s} | {m.sum()} | {np.median(ce[m,0]):.3f} / {np.median(ce[m,1]):.3f} | {np.percentile(ce[m,0],90):.2f} / "
                  f"{np.percentile(ce[m,1],90):.2f} | {math.exp(2*np.median(ce[m])):.2f} |")
-    L.append("\nCentre file: `config/eval/centre/geo-gbm.npz` (the `geo` centring of `job-eval-roll.sh`).\n")
+    L.append("\nCentre file: `config/eval/centre/geo-gbm.npz` (the `geo` centring of `reproduce/slurm/job-eval-roll.sh`).\n")
 
     # 2-3. flux regressor and persistence against the rollouts, under two targets:
     #   A. the scorer's: truth.Q_mean over the whole stage 4 (what the gates use; it includes the frames before each start);

@@ -1,6 +1,6 @@
 """Physics scores of rollout predictions: heat flux and |phi|^2 k_y spectrum.
 
-For every test window of a job-predict.sh output directory and every rollout
+For every test window of a job-predict.sh (not included in this repository) output directory and every rollout
 step, the fields (phi, A_par, B_par) are solved from G with GX's field
 equations and the heat flux Q_s (as gx.out HeatFlux_st) and the k_y spectrum
 of |phi|^2 (summed over theta and k_x) are computed for
@@ -8,24 +8,24 @@ of |phi|^2 (summed over theta and k_x) are computed for
   model        pred_phys
   persistence  the true frame at step 0, held fixed
   climatology  the mean true frame over the window, held fixed
-(script/compute_moments_and_field.py does the physics). G in the outputs has
+(stellargx/compute_moments_and_field.py does the physics). G in the outputs has
 k_x in sorted order (the loader shifts it), so the FFT-order k_x saved in the
 metadata is rolled the same way before computing k_perp.
 
 Per directory it writes <dir>/physics.npz (all per-step series) and
-<dir>/physics.json (the scores below; read by script/build_run_tracker.py), and prints:
+<dir>/physics.json (the scores below; read by script/build_run_tracker.py (not included in this repository)), and prints:
   - Q_s averaged over the rollout: relative error vs the truth's average;
   - Q_s fluctuation: std over the rollout, ratio to the truth's std;
   - Q_s per step: mean relative error at steps 10 / 50 / 100;
   - spectrum: mean |log10 S_pred - log10 S_true| over k_y at steps 10 / 50 / 100.
 
-Usage: python script/physics_scores.py predict_outputs/<dir> [...] [--workers 16] [--missing]
+Usage: python -m stellargx.physics_scores predict_outputs/<dir> [...] [--workers 16] [--missing]
            [--max-steps N] [--check-states states.csv]
   --missing    skip directories that already have physics.json
   --reuse      rebuild the scores from an existing physics.npz (no field solves)
 Directories without Campaign #3 geometry metadata (meta_kx_fft) are skipped.
   --max-steps  score only the first N steps (printed only; physics.npz/json are not written)
-On a compute node: sbatch job-physics.sh  (all predict_outputs/exp-* missing physics.json)
+On a compute node: sbatch job-physics.sh (not included in this repository)  (all predict_outputs/exp-* missing physics.json)
 """
 
 import argparse
@@ -64,6 +64,20 @@ def physics(G_ri, g, kperp2, flux_fac):
     Q = compute_heat_flux_st(G, phi, apar, bpar, kperp2, flux_fac, g["ky"], g["species"], Nl)
     spec = (np.abs(phi) ** 2).sum(axis=(0, 1))
     return np.asarray(Q), spec
+
+
+def physics_qg(G_ri, g, kperp2, flux_fac):
+    """As physics(), plus the particle flux Gamma per species from the same field solve:
+    G_ri -> (Q per species, Gamma per species, |phi|^2 spectrum over ky). Gamma uses m = 0, 1
+    (compute_moments_and_field.compute_particle_flux_st, checked against GX's ParticleFlux_st)."""
+    from stellargx.compute_moments_and_field import compute_particle_flux_st
+
+    G = G_ri[..., 0].astype(np.float64) + 1j * G_ri[..., 1].astype(np.float64)
+    Nl = G.shape[2]
+    phi, apar, bpar = field_solve(G, kperp2, g["bmag"], g["species"], g["beta"], Nl, g["fphi"], g["fapar"], g["fbpar"])
+    Q = compute_heat_flux_st(G, phi, apar, bpar, kperp2, flux_fac, g["ky"], g["species"], Nl)
+    P = compute_particle_flux_st(G, phi, apar, bpar, kperp2, flux_fac, g["ky"], g["species"], Nl)
+    return np.asarray(Q), np.asarray(P), (np.abs(phi) ** 2).sum(axis=(0, 1))
 
 
 def one_window(files):

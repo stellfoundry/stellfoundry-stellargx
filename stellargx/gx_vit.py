@@ -203,7 +203,7 @@ class ManualSyncStrategy(DDPStrategy):
     broadcast at setup, and replicas are checksummed every check_every
     optimizer steps (re-broadcast from rank 0 if they ever differ).
 
-    Select with STRATEGY=manual in job-frontier.sh (-c config/strategy-manual.yaml).
+    Select with STRATEGY=manual in reproduce/slurm/job-frontier.sh (-c config/strategy-manual.yaml).
     """
 
     def __init__(self, gpus_per_node: int = 8, check_every: int = 200, **kwargs):
@@ -299,7 +299,7 @@ def _natural_sort_key(path):
 # ============================================================
 # Differentiable (batched, torch) heat-flux / particle-flux.
 #
-# Batched torch port of script/compute_moments_and_field.py's field_solve /
+# Batched torch port of stellargx/compute_moments_and_field.py's field_solve /
 # compute_heat_flux_st / compute_particle_flux_st (validated there against
 # native GX HeatFlux_st/ParticleFlux_st to ~1e-7 relative error). Same
 # formulas, just: (a) per-sample geometry (kperp2 etc. vary by which source
@@ -1921,7 +1921,7 @@ class LatentBottleneck(nn.Module):
                  mlp_ratio=4.0, dropout=0.0, n_geo=None, df=False):
         super().__init__()
         self.dim = dim
-        # diffusion forcing on the latent (AES 2026-10-22, user: joint training): expand() takes the noise level sigma of the latent it is
+        # diffusion forcing on the latent (joint training): expand() takes the noise level sigma of the latent it is
         # given (in units of the latent's per-dimension std) as a conditioning embedding on the memory tokens, next to the geometry;
         # NoiseLevelEmbedding is zero-initialized and embeds sigma=None / 0 as a no-op, so checkpoints without df and the consumers'
         # expand(u, geo) calls (sigma=None) are unchanged. Training corrupts u with sigma eps (LitGXViT._bottleneck_step, df_latent_noise).
@@ -2009,7 +2009,7 @@ class SpectralRealLayout(nn.Module):
     to_spectral: the inverse.
     M = Nsp * Nm * Nl (channel order (sp, m, l, ri), StellarFormer.encode's). kx goes to FFT order (ifftshift), the zonal
     column (ky = 0) is inverse-transformed over kx alone and broadcast over y, the rest (ky = 0 zeroed) by a complex
-    inverse FFT over (kx, ky) (the half-spectrum ky axis is transformed as is, as script/gyroswin_gx.py's complex layout:
+    inverse FFT over (kx, ky) (the half-spectrum ky axis is transformed as is, as stellargx/gx_layout.py's complex layout:
     not a physical field but a unitary, invertible change of basis). norm "ortho" keeps the variance. float32 inside.
     """
 
@@ -2401,7 +2401,7 @@ class StellarFormer(nn.Module):
         swin_layout="complex",  # "complex": SpectralRealLayout (aesw-XS / XS2, aeswdf-XS); "physical": PhysicalRealLayout (irfft2, aesw-XS3)
         decode_conj_nonzonal=False,  # decode-time conjugation of the non-zonal (ky > 0) spectrum: the point reflection (x, y) -> (-x, -y) of the
         # non-zonal field, which flips the heat-flux sign and nothing else (spectrum, RMS, zonal column, Q std / ACF unchanged); for the
-        # hybrid-layout Swin runs that learned the mirrored flux statistics (aesw-XS5 / aeswdf-XS4; AES 2026-10-25, script/aes_mirror_check.py)
+        # hybrid-layout Swin runs that learned the mirrored flux statistics (aesw-XS5 / aeswdf-XS4; AES 2026-10-25, reproduce/analysis/aes_mirror_check.py)
     ):
         super().__init__()
         self.n_species = n_species
@@ -2774,13 +2774,13 @@ class GXDataModule(L.LightningDataModule):
         max_drift: Optional[float] = None,  # with stages_csv: also drop runs whose stage-4 drift (max of Q_i, Q_e) is >= this
         t_range: Optional[list] = None,  # raw_segmented mode: [t_lo, t_hi] kept from every run (instead of stages_csv)
         max_window_starts: Optional[int] = None,  # raw_segmented mode: only the first this many window starts per run
-        geo_norm: Optional[str] = None,  # raw_segmented mode: .yaml/.npz with the geometry z-scoring statistics (mean, std) a trained model saw (script/geo_norm.py); None: z-score over this module's own runs
+        geo_norm: Optional[str] = None,  # raw_segmented mode: .yaml/.npz with the geometry z-scoring statistics (mean, std) a trained model saw (reproduce/pipeline/geo_norm.py); None: z-score over this module's own runs
         Nm: Optional[int] = None,  # raw/raw_segmented mode: keep only the first Nm Hermite modes (None = keep all; must match model.Nm)
         # DDStore — pre-load dataset into distributed RDMA memory
         use_ddstore: bool = False,
         ddstore_method: int = 1,  # 0: MPI, 1: libfabric (Slingshot), 2: core / reader split (AES2-PLAN 4d, one MPMD step)
         ddstore_width: Optional[int] = None,
-        ddstore_role: str = "reader",  # method 2: "reader" (a trial: joins the core's store) or "core" (script/aes_ddstore_core.py)
+        ddstore_role: str = "reader",  # method 2: "reader" (a trial: joins the core's store) or "core" (script/aes_ddstore_core.py (not included in this repository))
         ddstore_handshake_dir: Optional[str] = None,  # method 2: the core group's handshake directory
     ):
         super().__init__()
@@ -3010,7 +3010,7 @@ class GXDataModule(L.LightningDataModule):
     def _stage4_selection(self, manifest):
         """Keep only four-stage runs (optionally with stage-4 drift < max_drift) and
         return each kept run's stage-4 start, max(ss_start_i, ss_start_e), from the
-        stage analysis CSV (stellfoundry-gx-ai script/analyze-stages.py). Runs are
+        stage analysis CSV (reproduce/pipeline/analyze_stages.py). Runs are
         matched by their directory relative to data_root (the CSV's exp_dir)."""
         import pandas as pd
 
@@ -4589,7 +4589,7 @@ class LitGXViT(L.LightningModule):
             signed_pen = ((HQ_p - HQ_t).abs() / (HQ_t.abs() + eps_q)).mean()
             loss_flux = loss_flux + (w_signed / float(self.hparams.loss_flux_weight)) * signed_pen.to(pred.dtype)
 
-        # signed relative L1 of the heat-flux k_y spectrum (loss_flux_signed_ky_weight, user 2026-11-06): sum_ky |Q_p(k_y) - Q_t(k_y)| /
+        # signed relative L1 of the heat-flux k_y spectrum (loss_flux_signed_ky_weight): sum_ky |Q_p(k_y) - Q_t(k_y)| /
         # sum_ky |Q_t(k_y)| per species. The total-Q terms above hold only the k_y-summed flux, so a field with some k_y bins mirrored can
         # pass them; this one is minimized only when every bin matches (a fully mirrored field costs 2, a zero field 1)
         w_signed_ky = float(getattr(self.hparams, "loss_flux_signed_ky_weight", 0.0) or 0.0)
@@ -5066,6 +5066,13 @@ class GPTLTimerCallback(L.Callback):
         # rank with time.perf_counter and a device sync at each mark; at train end one log line of min / median / max over ranks
         self.step_times = os.environ.get("AES_STEP_TIMES") == "1"
         self._st = {"fetch": [], "barrier": [], "forward": [], "backward": [], "tail": []}
+        # parts of the fetch phase (2026-11-17): before the loader is asked, waiting for the batch, collate, after (copy to the device)
+        self._sub = {"f_pre": [], "f_wait": [], "f_coll": [], "f_post": []}
+        # AES_COMM_TIMES=1 (paper Sec. 4.8): seconds per step inside FSDP's collectives (COMM_T, filled by the wrappers of
+        # cli_main): parameter all-gather in forward / in backward (the checkpointed blocks' recompute), gradient reduce-scatter
+        # inside the node, gradient all-reduce across the nodes
+        if os.environ.get("AES_COMM_TIMES") == "1":
+            self._sub.update({"c_ag_fwd": [], "c_ag_bwd": [], "c_rs": [], "c_ar": []})
         self._mark = None
 
     def on_train_start(self, trainer, pl_module):
@@ -5091,12 +5098,24 @@ class GPTLTimerCallback(L.Callback):
     def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
         if not self.enabled:
             return
+        if getattr(self, "_prof", None) is not None:
+            self._prof.disable()
         if self.step_times:
+            prev = self._mark
             self._lap("fetch")  # since the previous batch end: this rank's own data wait (DDStore get + host-to-device)
+            from stellargx.distdataset import NEXT_STAMPS as ns
+            if prev is not None and len(ns) == 3 and ns[0] >= prev:
+                parts = (ns[0] - prev, ns[1] - ns[0], ns[2] - ns[1], self._mark - ns[2])
+            else:  # no loader call inside this phase (the batch was taken earlier)
+                parts = (float("nan"),) * 4
+            for k, v in zip(self._sub, parts):
+                self._sub[k].append(v)
         if dist.is_available() and dist.is_initialized():  # single-process runs (CPU smoke) have no process group
             dist.barrier()
         if self.step_times:
             self._lap("barrier")  # waiting for the slowest rank's fetch
+            COMM_T.clear()
+            COMM_T["phase"] = "fwd"
         pl_module.model._train_batch_active = True
         self.tracer.start("batch")
         self.tracer.start("dataloading")
@@ -5106,6 +5125,7 @@ class GPTLTimerCallback(L.Callback):
             return
         if self.step_times:
             self._lap("forward")
+            COMM_T["phase"] = "bwd"
         self.tracer.start("backward")
 
     def on_after_backward(self, trainer, pl_module):
@@ -5113,6 +5133,10 @@ class GPTLTimerCallback(L.Callback):
             return
         if self.step_times:
             self._lap("backward")  # DDP waits for its gradient all-reduce at the end of backward
+            if "c_ar" in self._sub:
+                for k in ("c_ag_fwd", "c_ag_bwd", "c_rs", "c_ar"):
+                    self._sub[k].append(COMM_T.get(k, 0.0))
+            COMM_T["phase"] = "off"
         self.tracer.stop("backward")
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
@@ -5120,6 +5144,13 @@ class GPTLTimerCallback(L.Callback):
             return
         if self.step_times:
             self._lap("tail")  # optimizer step and logging
+            # AES_RANK0_PROF=1 (2026-12-09, diagnosis): rank 0 profiles everything between here and the next on_train_batch_start
+            # (its fetch phase: the other callbacks' batch end, logging, the loader call); top functions logged at train end
+            if trainer.global_rank == 0 and os.environ.get("AES_RANK0_PROF") == "1":
+                if getattr(self, "_prof", None) is None:
+                    import cProfile
+                    self._prof = cProfile.Profile()
+                self._prof.enable()
         self.tracer.stop("batch")
         pl_module.model._train_batch_active = False
 
@@ -5152,6 +5183,13 @@ class GPTLTimerCallback(L.Callback):
     def on_train_end(self, trainer, pl_module):
         if not self.enabled:
             return
+        if getattr(self, "_prof", None) is not None:
+            import io
+            import pstats
+            self._prof.disable()
+            buf = io.StringIO()
+            pstats.Stats(self._prof, stream=buf).sort_stats("cumulative").print_stats(45)
+            log.info("rank 0 fetch-phase profile (all steps):\n" + buf.getvalue())
         if self.step_times and dist.is_available() and dist.is_initialized():
             # per rank: median of each phase over the steps after the first 10 (MIOpen tuning, warm-up)
             names = list(self._st)
@@ -5159,6 +5197,31 @@ class GPTLTimerCallback(L.Callback):
                                device=pl_module.device)
             allm = [torch.zeros_like(med) for _ in range(dist.get_world_size())]
             dist.all_gather(allm, med)
+            # AES_STEP_SPLIT=N: the same medians for steps 10..N and N+10.. separately (with AES_REUSE_AFTER=N the second part runs
+            # without fetches)
+            nsp = int(os.environ.get("AES_STEP_SPLIT", "0") or 0)
+            if nsp > 10:
+                for part, sl in (("first", slice(10, nsp)), ("second", slice(nsp + 10, None))):
+                    m2 = torch.tensor([float(np.median(self._st[k][sl])) if len(self._st[k][sl]) > 0 else float("nan") for k in names],
+                                      device=pl_module.device)
+                    all2 = [torch.zeros_like(m2) for _ in range(dist.get_world_size())]
+                    dist.all_gather(all2, m2)
+                    if trainer.global_rank == 0:
+                        a2 = torch.stack(all2).cpu().numpy()
+                        for i, k in enumerate(names):
+                            log.info("step times %s part (split %d) %-8s over %d ranks (s): min %.3f median %.3f max %.3f"
+                                     % (part, nsp, k, a2.shape[0], np.nanmin(a2[:, i]), np.nanmedian(a2[:, i]), np.nanmax(a2[:, i])))
+            sub = torch.tensor([float(np.nanmedian(self._sub[k][10:])) if np.isfinite(self._sub[k][10:]).any() else float("nan") for k in self._sub],
+                               device=pl_module.device)
+            alls = [torch.zeros_like(sub) for _ in range(dist.get_world_size())]
+            dist.all_gather(alls, sub)
+            if trainer.global_rank == 0:
+                s2 = torch.stack(alls).cpu().numpy()
+                for i, k in enumerate(self._sub):
+                    if np.isfinite(s2[:, i]).any():
+                        log.info("step times %-8s over %d ranks (s): min %.3f median %.3f max %.3f (rank %d)"
+                                 % (k, s2.shape[0], np.nanmin(s2[:, i]), np.nanmedian(s2[:, i]), np.nanmax(s2[:, i]), int(np.nanargmax(s2[:, i]))))
+                np.save(os.path.join(trainer.log_dir, "step_times_by_rank.npy"), np.concatenate([torch.stack(allm).cpu().numpy(), s2], axis=1))
             if trainer.global_rank == 0:
                 a = torch.stack(allm).cpu().numpy()
                 for i, k in enumerate(names):
@@ -5242,7 +5305,62 @@ class LearnRateModifier(L.Callback):
 # ============================================================
 
 
+# COMM_T lives in distdataset: this file runs as __main__ and is imported again as gx_vit (the callbacks), one dict must serve both
+from stellargx.distdataset import COMM_T
+
+
+def _time_collectives():
+    """Wrap the three collectives FSDP calls through torch.distributed with a device sync before and after, adding the time between
+    to COMM_T. The sync before a call makes the pending computation finish first, so the time is the collective's alone; it also
+    removes any overlap of computation and communication, so the step can be slower than without the timers."""
+    def wrap(name, key):
+        fn = getattr(dist, name)
+
+        def timed(*a, **k):
+            ph = COMM_T.get("phase", "off")
+            if ph == "off" or (key == "c_ar" and ph != "bwd"):  # only the gradient all-reduce, not a metric's
+                return fn(*a, **k)
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            out = fn(*a, **k)
+            torch.cuda.synchronize()
+            kk = key + "_" + ph if key == "c_ag" else key
+            COMM_T[kk] = COMM_T.get(kk, 0.0) + time.perf_counter() - t0
+            return out
+        setattr(dist, name, timed)
+    wrap("all_gather_into_tensor", "c_ag")
+    wrap("reduce_scatter_tensor", "c_rs")
+    wrap("all_reduce", "c_ar")
+
+
 def cli_main():
+    if os.environ.get("AES_COMM_TIMES") == "1":
+        _time_collectives()
+    # AES_NO_PBAR=1 (2026-12-09, diagnosis only): the progress bar does nothing at the end of a training step (the config lists the
+    # TQDMProgressBar callback, so enable_progress_bar=false is refused)
+    if os.environ.get("AES_NO_PBAR") == "1":
+        from lightning.pytorch.callbacks import TQDMProgressBar
+        TQDMProgressBar.on_train_batch_end = lambda *a, **k: None
+    # AES_STEP_TIMES with torch's own loader (the Lustre arms; 2026-12-09): the stamps the DDStore loader sets itself (f_pre = before
+    # the loader is asked, f_wait = inside its __next__; f_coll is 0, the workers collate)
+    if os.environ.get("AES_STEP_TIMES") == "1":
+        from torch.utils.data.dataloader import _BaseDataLoaderIter
+        import stellargx.distdataset as _dd
+        _next = _BaseDataLoaderIter.__next__
+
+        def _stamped(self):
+            t0 = time.perf_counter()
+            out = _next(self)
+            t1 = time.perf_counter()
+            _dd.NEXT_STAMPS[:] = [t0, t1, t1]
+            return out
+        _BaseDataLoaderIter.__next__ = _stamped
+    # AES_NO_SIGTERM_BCAST=1 (2026-11-17): Lightning 2.6 broadcasts a one-element SIGTERM flag from rank 0 before every training step
+    # (TrainingEpochLoop._broadcast_sigterm_tensor); the step profile at 160-560 nodes shows a wait before the loader call that grows
+    # 0.16 ms per rank index. The switch drops the broadcast (SLURM signals every rank of a step itself).
+    if os.environ.get("AES_NO_SIGTERM_BCAST") == "1":
+        from lightning.pytorch.loops.training_epoch_loop import _TrainingEpochLoop
+        _TrainingEpochLoop._broadcast_sigterm_tensor = lambda self: None
     logging.basicConfig(
         level=logging.INFO, format="%(levelname)s:%(name)s: %(message)s"
     )

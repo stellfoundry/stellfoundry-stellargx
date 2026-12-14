@@ -9,7 +9,7 @@ Members are always a separate tensor axis; truth values carry no gradient.
     acf_at_lags(x, lags)             x (..., H) -> (..., len(lags))
 
 Physics helpers (signed heat flux, k_y spectrum, RMS, zonal share of a batch of frames; the GyroSwin
-PhysOps einsums for a fixed geometry) are appended below by src/stoch_decoder.py's author and are the
+PhysOps einsums for a fixed geometry) are appended below by stellargx/stoch_decoder.py's author and are the
 ONLY flux functionals to be used in a loss: _compute_flux_loss's log|Q| is sign-blind.
 """
 
@@ -90,7 +90,7 @@ def truth_functionals(true, lags=(8, 32)):
 
 
 # ---------------------------------------------------------------- physics helpers (PROB-PLAN.md 2.4)
-# Appended by the generative-decoder implementation (src/stoch_decoder.py). All flux functionals
+# Appended by the generative-decoder implementation (stellargx/stoch_decoder.py). All flux functionals
 # below are SIGNED; nothing here takes log|Q|.
 
 _SIGMA_Q = (1.389, 0.1635)  # run ONE std of the signed heat flux per species (ion, electron)
@@ -204,7 +204,7 @@ def slice_es(samples, truth, w_ml, w_sp, eps=1e-12, relative=False):
 
 
 class PhysOpsSorted:
-    """GyroSwin PhysOps (script/gyroswin_gx.py) for a fixed geometry (gyroswin/<run>/physops.npz),
+    """GyroSwin PhysOps (stellargx/gx_layout.py) for a fixed geometry (gyroswin/<run>/physops.npz),
     taking PHYSICAL frames in the loader layout (B, Nsp, Nm, Nl, th, kx sorted, ky, 2):
     complex G, k_x ifftshifted to FFT order, then the einsums -> (Q (B, Nsp) signed, S (B, Nky))."""
 

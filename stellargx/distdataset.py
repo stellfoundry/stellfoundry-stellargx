@@ -27,6 +27,8 @@ import logging
 from tqdm import tqdm
 import gc
 import time
+NEXT_STAMPS = []  # perf_counter stamps of the last loader __next__: entry, batch ready, collate done
+COMM_T = {}  # AES_COMM_TIMES (gx_vit._time_collectives): seconds inside FSDP's collectives since the step's start, by kind
 
 logger = logging.getLogger(__name__)
 
@@ -163,12 +165,15 @@ class HydraDataLoader(DataLoader):
         if not self._pending:
             self.clean()
             raise StopIteration
+        t0 = time.perf_counter()
         future = self._pending.popleft()
         self._submit()
         ibatch, data = future.result()
+        t1 = time.perf_counter()
         self._num_yielded += 1
         if self.collate_fn is not None:
             data = self.collate_fn(data)
+        NEXT_STAMPS[:] = [t0, t1, time.perf_counter()]  # read by gx_vit's step-time profile (AES_STEP_TIMES): where the fetch phase goes
         return data
 
     def clean(self):
@@ -235,7 +240,7 @@ class GXFrameDataset(Dataset):
             meta["tprims"] = ds["tprim"].values.tolist()
             meta["fprims"] = ds["fprim"].values.tolist()
             # Geometry + species params needed for field_solve / heat-flux / particle-flux
-            # (see script/compute_moments_and_field.py) and geo conditioning (see
+            # (see stellargx/compute_moments_and_field.py) and geo conditioning (see
             # compute_geo_features). Cheap to add here: the file is already open for the
             # scalar reads above, these are all small (Nz,)/(Nsp,) arrays, not the large G
             # array, and this only runs once per file at dataset init, not per __getitem__.
@@ -255,7 +260,7 @@ class GXFrameDataset(Dataset):
                 meta["gradpar"] = np.atleast_1d(ds["gradpar"].values).astype(np.float64)
             if "kx" in ds:
                 # GX stores kx sorted low->high; the FFT-order convention used by
-                # kperp2/field_solve (script/compute_moments_and_field.py) is
+                # kperp2/field_solve (stellargx/compute_moments_and_field.py) is
                 # [0, 1, ..., Nkx_pos-1, -Nkx_neg, ..., -1] / X0, X0 = 1/kx_sorted[first positive].
                 kx_sorted = ds["kx"].values
                 Nkx = kx_sorted.shape[0]
@@ -350,7 +355,7 @@ class GXFrameDataset(Dataset):
 #   gx.out.nc.Time_<t>.nc       — small (~10MB), has the Grids/Geometry
 #                                  groups (kx, ky, theta, gds2, ...) needed
 #                                  as side metadata
-# script/exp-summarize.py (in stellfoundry-gx-ai) merges these into a
+# The campaign summary script (not included in this repository) merges these into a
 # ~126GB gx-output.nc per experiment; the classes below reproduce that
 # same merge (rename/fftshift/dedup logic) lazily in memory instead, so no
 # extra file is ever written.
@@ -540,7 +545,7 @@ def geo_norm_of(meta_list: list) -> dict:
 
 
 def load_geo_norm(path):
-    """geo_norm from a .yaml ({mean: [...], std: [...]}) or .npz written by script/geo_norm.py (None -> None)."""
+    """geo_norm from a .yaml ({mean: [...], std: [...]}) or .npz written by reproduce/pipeline/geo_norm.py (None -> None)."""
     if not path:
         return None
     if str(path).endswith((".yaml", ".yml")):
@@ -926,7 +931,7 @@ def _malloc_trim():
     """glibc keeps the heap's freed blocks (the preload's per-chunk temporaries: the 1.7 GB frame tensor, its record-array copy, the
     file slabs) and never returns them, so a rank's RSS after the preload sat at ~2x its DDStore share (2026-10-21 timing link; the
     2026-10-22 login-node probe: 11.8 GB for a 5.1 GB share, malloc_trim(0) returned 4 GB at once). Trimming after every chunk keeps
-    the high-water mark at one chunk. job-frontier.sh also sets MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_ / MALLOC_ARENA_MAX,
+    the high-water mark at one chunk. reproduce/slurm/job-frontier.sh also sets MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_ / MALLOC_ARENA_MAX,
     which removed the whole overshoot in the probe. No-op where libc has no malloc_trim."""
     try:
         import ctypes
@@ -958,6 +963,8 @@ class GXDistDataset(Dataset):
         # reads in flight, and no memory registration per read (a fresh np.zeros buffer per __getitem__ re-registered 80 MB each
         # time); DDSTORE_GET_BATCH=0 restores the per-chunk get() into a new buffer (A/B)
         self._get_batch = method != 0 and os.environ.get("DDSTORE_GET_BATCH", "1") != "0"
+        self._reuse_after = int(os.environ.get("AES_REUSE_AFTER", "0") or 0)
+        self._nget, self._last = 0, None
         self._recv_pool = queue.Queue()  # registered buffers not in use; grows to the number of concurrent readers
         assert (
             dataset.window_size == self.window_size
@@ -969,7 +976,7 @@ class GXDistDataset(Dataset):
 
             self.rank = int(os.getenv("SLURM_PROCID", "0"))
             if not os.getenv("DDSTORE_NIC_MAP"):
-                os.environ.setdefault("FABRIC_IFACE", f"hsn{int(os.getenv('SLURM_LOCALID', '0')) // 2}")
+                os.environ.setdefault("FABRIC_IFACE", f"{'cxi' if os.environ.get('DDSTORE_FABRIC', 'hsn') == 'cxi' else 'hsn'}{int(os.getenv('SLURM_LOCALID', '0')) // 2}")
             if role == "core":
                 self._init_core(dds, handshake_dir, chunk_size)
             else:
@@ -997,7 +1004,10 @@ class GXDistDataset(Dataset):
 
         gpu_id = int(os.getenv("SLURM_LOCALID", "0"))
         rank2nic = {0: 4, 1: 5, 2: 2, 3: 3, 4: 6, 5: 7, 6: 0, 7: 1}
-        os.environ["FABRIC_IFACE"] = f"hsn{gpu_id // 2}"
+        # DDSTORE_FABRIC=cxi (native Slingshot) names the NIC cxi<n>; the default hsn path (tcp;ofi_rxm) names it hsn<n>. Since Frontier's
+        # 2026-11-10 maintenance (libfabric 2.3.1) MPI filters libfabric to cxi in a multi-node step, so only the cxi path finds a fabric.
+        nic = "cxi" if os.environ.get("DDSTORE_FABRIC", "hsn") == "cxi" else "hsn"
+        os.environ["FABRIC_IFACE"] = f"{nic}{gpu_id // 2}"
 
         self.ddstore = dds.PyDDStore(self.ddstore_comm, method=method)
 
@@ -1160,6 +1170,18 @@ class GXDistDataset(Dataset):
             self._recv_pool.put(buf)
 
     def __getitem__(self, idx):
+        # AES_REUSE_AFTER=N (scaling control, 2026-11-16): after N reads this rank returns its last sample again without touching
+        # the store, so the steps after N run with no fetch and no loader work (is the slower forward pass due to the store?)
+        if self._reuse_after:
+            self._nget += 1
+            if self._nget > self._reuse_after and self._last is not None:
+                return self._last
+        out = self._getitem(idx)
+        if self._reuse_after:
+            self._last = out
+        return out
+
+    def _getitem(self, idx):
         length = self.window_size
         if self._get_batch:
             val = self._read_window(idx, length)

@@ -1,4 +1,4 @@
-"""Discriminators for the adversarial term of the generative decoder (src/stoch_decoder.py --gan; -ae2 2026-11-06).
+"""Discriminators for the adversarial term of the generative decoder (stellargx/stoch_decoder.py --gan; -ae2 2026-11-06).
 
 Two designs, both conditioned on the frame's bottleneck latent u by projection (Miyato & Koyama 2018) and both trained with
 the relativistic-average GAN loss of jhtdb-gen pod_adv_decoder.py (Oommen et al., Nat. Commun. 2026):

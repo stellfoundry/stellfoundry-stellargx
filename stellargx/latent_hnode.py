@@ -1,6 +1,6 @@
 """Stage 2: HNODE (or NODE) on the latent of a frozen bottleneck autoencoder.
 
-The latents come from script/latent_probe.py encode on the autoencoder
+The latents come from stellargx/latent_probe.py encode on the autoencoder
 (latent_probe/<name>/run_XX.npz: the bottleneck state u for every frame of every
 run, the frame's per-species normalization scale, and its train/val/test block).
 Because the autoencoder sees one frame at a time, normalized by its own RMS, u
@@ -13,7 +13,7 @@ normalization gave better long-rollout statistics). The geometry vector of each
 run conditions N_theta (--geo), as propagator_geo_cond.
 
   fit       rollout training on train-block windows (train_steps steps; loss on all
-            steps), as script/pod_hnode.py; each epoch, the validation loss and a
+            steps), as script/pod_hnode.py (not included in this repository); each epoch, the validation loss and a
             long-rollout statistics score (mean over state dimensions of
             |log std_pred/std_true| + |mean_pred - mean_true| / std_true, over
             stats_steps-step free rollouts from validation starts) are computed;
@@ -21,12 +21,12 @@ run conditions N_theta (--geo), as propagator_geo_cond.
   predict   free rollouts of eval_steps from test starts (true s(t-1), s(t)), decoded
             by the autoencoder (D(u) x exp(log scale)), optionally plus a flow-matching
             residual sample (--flow flow/<name>, AR(1) noise), written in
-            job-predict.sh's file format next to the true frames, so
-            script/physics_scores.py and the run tracker score them.
+            job-predict.sh (not included in this repository)'s file format next to the true frames, so
+            stellargx/physics_scores.py and the run tracker score them.
 
 Usage:
-  python script/latent_hnode.py fit --probe latent_probe/<name> --ae logs/gx-vit/<run> --out latent_hnode/<name>
-  python script/latent_hnode.py predict --probe ... --ae ... --out latent_hnode/<name> --pred-out predict_outputs/<name>
+  python -m stellargx.latent_hnode fit --probe latent_probe/<name> --ae logs/gx-vit/<run> --out latent_hnode/<name>
+  python -m stellargx.latent_hnode predict --probe ... --ae ... --out latent_hnode/<name> --pred-out predict_outputs/<name>
 """
 
 import argparse

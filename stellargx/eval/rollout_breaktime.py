@@ -1,5 +1,5 @@
-"""Break time and survival curves of the gate-4 rolls (-ae2 2026-11-06, user: "when rolling out 500 time units ... can we know when
-the quality break or diverge so much?"; "want to see how stochstep goes well up to what point?").
+"""Break time and survival curves of long rollouts: for each rolled window, the first time at which the rollout fails a
+block check against GX (how long a stochastic stepper stays within the GX statistics).
 
 Every gate-4 roll (long_rollout/<ref>-<model>/w<window>_m<member>.npz: 1000 steps of 0.5 units from a stage-4 start, flux and
 spectrum every other step, RMS and zonal share every step) is cut into consecutive blocks of --block units and each block is checked
@@ -18,9 +18,10 @@ slow excursion). The same test on the truth (its own stage-4 blocks against its 
 is the false-alarm baseline. Outputs: <out>-survival.png (fraction of rolls not yet broken against rollout time, per reference and
 pooled), <out>-timeline.png (every roll, block by block: healthy / out of band / blown up, and which check broke it first),
 <out>.md (median break time, survivors at 100 / 250 / 500 units, first-failing check counts).
-    python script/rollout_breaktime.py --models ae2-dfxs4-ss-ep59-aedec ae2-dfxl-ss-stat-xa6-ep395-aedec --out long_rollout/prob-score/plots/ae2/breaktime/ss
+    python -m stellargx.eval.rollout_breaktime --models ae2-dfxs4-ss-ep59-aedec ae2-dfxl-ss-stat-xa6-ep395-aedec --out long_rollout/prob-score/plots/ae2/breaktime/ss
 """
-# Copied from -hnode-ae2 d9f1f68 (2026-11-12) for the d512 held-out block test; only change: BREAKTIME_BOUNDS env overrides.
+# Environment overrides: BREAKTIME_BOUNDS (stage-bounds JSON, default config/stages/bounds.json) and BT_REFS
+# ("tag=label,tag=label", another reference set; used for the electron-dominated references).
 
 import argparse
 import glob
@@ -35,6 +36,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.colors import ListedColormap  # noqa: E402
 
 REFS = [("one", "ONE"), ("c3xs-b", "B"), ("c3xs-c", "C"), ("c3xs-d", "D"), ("heldout-h1", "H1"), ("heldout-h2", "H2"), ("heldout-h3", "H3")]
+if os.environ.get("BT_REFS"):
+    REFS = [tuple(x.split("=", 1)) for x in os.environ["BT_REFS"].split(",")]
 CHECKS = ["Q_i level", "Q_e level", "Q_i std", "spectrum", "zonal", "RMS", "blow-up"]
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]  # dataviz reference order
 INK, MUTED, GRID = "#1f1f1e", "#6b6a64", "#e4e3dd"
@@ -121,7 +124,7 @@ def oracle_of(ref, model):
         return f"{d}/oracle_{ref}-untouched_M1_rho0.npz"
     if model.endswith("-dp2r09"):
         return f"{d}/oracle_{ref}-ae2{R}-pair2_M4_rho0.9.npz"
-    if model.endswith("-dp2xr09"):  # the continued pair2 (ae2-<R>-pair2x, DECP_DIR with SUF0=dp2xr09 in hn-gate4.sh)
+    if model.endswith("-dp2xr09"):  # the continued pair2 (ae2-<R>-pair2x, DECP_DIR with SUF0=dp2xr09 in reproduce/slurm/hn-gate4.sh)
         return f"{d}/oracle_{ref}-ae2{R}-pair2x_M4_rho0.9.npz"
     raise SystemExit(f"--ref oracle: no decoder suffix (-aedec / -dp2r09) in {model}")
 

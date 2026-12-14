@@ -113,7 +113,7 @@ def phi_to_model_complex(phi):
 # ---------------------------------------------------------------- prep
 # ---------------------------------------------------------------- differentiable physics
 def physops(args):
-    """Write <out>/physops.npz: the GX field solve and heat flux of script/physics_scores.py as
+    """Write <out>/physops.npz: the GX field solve and heat flux of stellargx/physics_scores.py as
     coefficient tensors on (theta, kx in FFT order, ky), for one run's geometry (taken from the
     step-0 file of --windows-from). Every operation of field_solve and of the flux summands is
     pointwise in (theta, kx, ky) and linear in G, so

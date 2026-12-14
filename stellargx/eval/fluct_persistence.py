@@ -3,7 +3,7 @@
 and memory, next to the d512 rollouts? Target B (geo_baselines.py): each start window's future span (t_end, min(t_end + 500, end of
 truth)], the same 188 held-out runs and the same start windows as the rolls.
 
-    python script/eval-launch/fluct_persistence.py [--md docs/eval/fluct-persistence-2026-11-15.md]
+    python -m stellargx.eval.fluct_persistence [--md docs/eval/fluct-persistence-2026-11-15.md]
 
 Per run and window, the statistics of the target span from the GX truth: Q_i / Q_e mean and std, Q_i ACF time
 (long_rollout.py acf_time: integrated to the first zero crossing), time-mean k_y spectrum. Predictions of them:
@@ -21,7 +21,7 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))
+ROOT = os.path.abspath(os.environ.get("STELLARGX_WORK", os.getcwd()))  # work directory (reproduce/paths.py)
 from stellargx.eval import geo_baselines as GB  # noqa: E402
 
 H = 500.0
@@ -112,7 +112,7 @@ def main():
         return f(x), np.percentile(bs, 5), np.percentile(bs, 95)
 
     L = ["# Persistence baseline for the fluctuation statistics, target B (188 held-out runs)\n",
-         "`script/eval-launch/fluct_persistence.py` (-hnode-common). Target: GX over each start window's future span (t_end, min(t_end + "
+         "`stellargx/eval/fluct_persistence.py` (-hnode-common). Target: GX over each start window's future span (t_end, min(t_end + "
          "500, end of truth)], the rolls' own windows. Persistence W: the same statistic of GX over the W units before the start. "
          "All series at 1-unit spacing. Ratios prediction / target, geometric mean over a run's windows; medians [90% bootstrap over "
          "runs]. Strict = mean within 10% and std 0.6-1.5 (both species), Q_i ACF 0.6-1.5, spectrum < 0.3 dex; 'std + ACF' = the "

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Break times of the population rolls (paper session 2026-11-15, follow-up 3): script/rollout_breaktime.py's block test applied to
+"""Break times of the population rolls (paper session 2026-11-15, follow-up 3): stellargx/eval/rollout_breaktime.py's block test applied to
 the 188 held-out runs (T-shear + T-geo minus EXCLUDED) instead of its seven reference runs.
 
-    python script/eval-launch/pop_breaktime.py [--arms d512-sst-oracle ...] [--md docs/eval/pop-breaktime-d512-2026-11-15.md]
+    python -m stellargx.eval.pop_breaktime [--arms d512-sst-oracle ...] [--md docs/eval/pop-breaktime-d512-2026-11-15.md]
 
 Per roll (long_rollout/hc/<arm>-<cent>/<tag>-<ck>-aedec/w<window>_m<member>.npz, 1000 steps of 0.5 units from a stage-4 start):
 consecutive 20-unit blocks; each block passes a check when its value lies inside the reference's full stage-4 range over sliding
 blocks, widened to at least the gate-4 band (Q_i / Q_e level, Q_i std, spectrum, zonal share, RMS, blow-up; rollout_breaktime.py
 Truth / block_stats / break_of, unchanged). Broken = the first of two failing blocks in a row. References:
   truth   the GX truth of the run (long_rollout/st-<tag>-truth): time evolution and decoder together;
-  oracle  d512's own AE decoder on the run's true latents (stoch_decoder/hc-d512-ho, job-d512-ho-oracle.sh): the time evolution
+  oracle  d512's own AE decoder on the run's true latents (stoch_decoder/hc-d512-ho, reproduce/slurm/job-d512-ho-oracle.sh): the time evolution
           alone (the decoder's fixed bias, e.g. its zonal share, is not counted). d512 arms only.
 Baseline: the same test on the GX truth's own stage-4 blocks against its bands (false-alarm rate).
 Survivors at 100 / 250 / 500 units: share of rolls not broken by then, per drive (tp_i 1 electron-, 3 ion-driven); 90% bootstrap
@@ -23,7 +23,7 @@ from multiprocessing import Pool
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))
+ROOT = os.path.abspath(os.environ.get("STELLARGX_WORK", os.getcwd()))  # work directory (reproduce/paths.py)
 os.environ.setdefault("BREAKTIME_BOUNDS", "config/eval/al/bounds.json")
 import json  # noqa: E402
 
@@ -115,7 +115,7 @@ def main():
         return s0, np.percentile(bs, 5, 0), np.percentile(bs, 95, 0), len(per), sum(len(x) for x in per)
 
     L = ["# Break times of the population rolls (188 held-out runs)\n",
-         f"`script/eval-launch/pop_breaktime.py` (-hnode-common): the block test of rollout_breaktime.py ({B:.0f}-unit blocks; broken = "
+         f"`stellargx/eval/pop_breaktime.py` (-hnode-common): the block test of rollout_breaktime.py ({B:.0f}-unit blocks; broken = "
          "first of 2 failing blocks in a row; bands = the reference's full stage-4 range over sliding blocks, at least the gate-4 band: "
          "Q_i / Q_e level, Q_i std, spectrum, zonal share, RMS, blow-up). 4 windows x 2 members per run. Unbroken share at 100 / 250 / "
          "500 units, 90% bootstrap over runs; median break time (> 500 = most rolls unbroken).\n",

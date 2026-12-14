@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One scorer for the stage-4 gates (PHASE0-PLAN W1; PASC27-StellFoundry-GX/REVIEW-BRIEF.md section A.3), read from the
-score.json files that `script/long_rollout.py score` writes. Items 1-4 of the evaluation upgrade (user, 2026-11-01):
+score.json files that `stellargx/long_rollout.py score` writes. Items 1-4 of the evaluation upgrade (user, 2026-11-01):
 
   1. the truth's own noise floor per run: the standard error of a time mean from the truth's 50-unit block means,
      floor = (block_Q_mean_spread / Q_mean) * sqrt(block / T_roll + block / T_truth)   (log units, per species),
@@ -11,7 +11,7 @@ score.json files that `script/long_rollout.py score` writes. Items 1-4 of the ev
      are reported next to them, with the rules of g4tab.py / mean_gate.py (tools/ in the paper directory).
 
 Usage:
-    python script/eval_suite.py --arm wdfxl-ssm='<glob of score dirs>' --arm wdfxl-ss='<glob>' [--pair wdfxl-ssm:wdfxl-ss]
+    python -m stellargx.eval.eval_suite --arm wdfxl-ssm='<glob of score dirs>' --arm wdfxl-ss='<glob>' [--pair wdfxl-ssm:wdfxl-ss]
         [--md out.md] [--csv out.csv] [--boot 2000] [--seed 0]
 A score dir is <...>/prob-score/<arm>/<ref>-<tag>-<suffix>/score.json. The run key is the dir name up to the first
 '-ep' (e.g. 'heldout-h1', 'c3xs-b', or a run tag such as 'ref27-s0042z00fp05tp30'); --refmap maps R7 keys to run names.

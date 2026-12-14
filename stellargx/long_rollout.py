@@ -41,8 +41,8 @@ Models (--model)
                             The preset's frame_stride must equal the model's (its step is its
                             training dt); the run set may differ (config/data-ONE-s4.yaml rolls
                             the stride-4 C3XS models on run ONE).
-  lat:<dir>[:<ckpt.pt>]     latent-step model of src/latent_models.py (stoch_step or var; <dir>/best_stats.pt
-                            unless a file is named) on the state of src/latent_state.py, started from the
+  lat:<dir>[:<ckpt.pt>]     latent-step model of stellargx/latent_models.py (stoch_step or var; <dir>/best_stats.pt
+                            unless a file is named) on the state of stellargx/latent_state.py, started from the
                             frozen bottleneck AE's encoding of the window's last two frames (--ae <AE run
                             dir>, required; each frame normalized by its own per-species RMS as the probe)
                             and decoded through the AE's bottleneck expand -> decode: --dec frozen (the
@@ -53,12 +53,12 @@ Models (--model)
                             rolled state; --check-latent <npz> asserts the start frame's u against a
                             stored latent series (probe run_XX.npz or states.npz). PROB-PLAN.md 2.6.
 
-Usage (see job-long-rollout.sh)
-  python script/long_rollout.py truth --preset config/data-ONE.yaml --out long_rollout/one-truth
-  srun -n 4 python script/long_rollout.py roll --model gx:logs/gx-vit/<EXPID> --out long_rollout/<name>
-  srun -n 8 python script/long_rollout.py roll --model lat:latent_step/<arm> --ae logs/gx-vit/<AE> \
+Usage (see reproduce/slurm/job-long-rollout.sh)
+  python -m stellargx.long_rollout truth --preset config/data-ONE.yaml --out long_rollout/one-truth
+  srun -n 4 python -m stellargx.long_rollout roll --model gx:logs/gx-vit/<EXPID> --out long_rollout/<name>
+  srun -n 8 python -m stellargx.long_rollout roll --model lat:latent_step/<arm> --ae logs/gx-vit/<AE> \
       --dec stoch_decoder/<arm>/decoder.pt --members 2 --out long_rollout/<name>
-  python script/long_rollout.py score --truth long_rollout/one-truth long_rollout/<name> [...]
+  python -m stellargx.long_rollout score --truth long_rollout/one-truth long_rollout/<name> [...]
 """
 
 import argparse
@@ -114,14 +114,19 @@ def setup_physics(meta):
 
 
 def _physics(item):
-    from stellargx.physics_scores import physics
+    """(k, G) -> (k, Q, S, P). P is the particle flux per species when --pflux is set (same field solve as Q), else None."""
+    from stellargx.physics_scores import physics, physics_qg
 
     k, G = item
+    pflux = bool(_S.get("pflux"))
     if not np.all(np.isfinite(G)):
-        return k, np.full(2, np.nan), np.full(G.shape[-2], np.nan)
+        return k, np.full(2, np.nan), np.full(G.shape[-2], np.nan), (np.full(2, np.nan) if pflux else None)
     with np.errstate(all="ignore"):
+        if pflux:
+            Q, P, S = physics_qg(G, _S["g"], _S["kperp2"], _S["flux_fac"])
+            return k, np.asarray(Q, np.float64), np.asarray(S, np.float64), np.asarray(P, np.float64)
         Q, S = physics(G, _S["g"], _S["kperp2"], _S["flux_fac"])
-    return k, np.asarray(Q, np.float64), np.asarray(S, np.float64)
+    return k, np.asarray(Q, np.float64), np.asarray(S, np.float64), None
 
 
 def diag_np(G):
@@ -136,7 +141,7 @@ def diag_np(G):
 # ---------------------------------------------------------------- truth
 def _truth_frame(i):
     G = _S["ds"].read(_S["base"] + i, 1)[0][0].numpy()
-    _, Q, S = _physics((i, G))
+    _, Q, S, _ = _physics((i, G))
     rms, zon = diag_np(G)
     return i, Q, S, rms, zon
 
@@ -282,6 +287,22 @@ def train_log_scale(truth_path, run_path, min_scale):
     return np.log(np.maximum(rms_sp[tr], min_scale)).astype(np.float32).mean(0)
 
 
+def window_log_scale(truth_path, run_path, t_end, width, min_scale):
+    """l_bar from a run's history only (--ls-window): the mean of log(per-species scale) over the truth frames with
+    t_end - width < t <= t_end, i.e. the frames up to and including the start frame and none after it. The per-frame
+    scale is the (Nm, Nl) quadratic mean of truth.npz 'rms', the same quantity as train_log_scale. The paper's
+    "level from 25 units" row uses --ls-window 25."""
+    t = np.load(truth_path, allow_pickle=True)
+    if os.path.normpath(str(t["path"])) != os.path.normpath(run_path):
+        raise SystemExit(f"{truth_path} is the truth of {t['path']}, not of {run_path}")
+    tt = np.asarray(t["t"], np.float64)
+    sel = (tt > t_end - width) & (tt <= t_end + 1e-6)
+    if sel.sum() < 2:
+        raise SystemExit(f"--ls-window {width:g}: {sel.sum()} truth frames in ({t_end - width:.2f}, {t_end:.2f}] of {truth_path}")
+    rms_sp = np.sqrt((np.asarray(t["rms"], np.float64)[sel] ** 2).mean(axis=(2, 3)))
+    return np.log(np.maximum(rms_sp, min_scale)).astype(np.float32).mean(0)
+
+
 def load_decoder(lit, path):
     """decoder.pt (PROB-PLAN.md 2.7: state of model.bottleneck / velocity_encoder / decoder with a noise head
     of n_xi inputs) into the AE; returns n_xi."""
@@ -291,7 +312,7 @@ def load_decoder(lit, path):
     n_xi = int(ck["n_xi"])
     bn = lit.model.bottleneck
     if not hasattr(bn, "add_noise_head"):
-        raise SystemExit("LatentBottleneck.add_noise_head is missing from src/gx_vit.py (PROB-PLAN.md 3): "
+        raise SystemExit("LatentBottleneck.add_noise_head is missing from stellargx/gx_vit.py (PROB-PLAN.md 3): "
                          "--dec <decoder.pt> needs it; --dec frozen works without")
     if n_xi > 0:  # a deterministic decoder.pt (n_xi 0) has no noise head
         bn.add_noise_head(n_xi)
@@ -331,7 +352,7 @@ def check_latent(path, u, ls, smap, t_frame, tol):
 
 
 def lat_stepper(spec, window, dev, steps, args, member=0, seed=0):
-    """Yields (k, physical frame on dev): a latent-step model (src/latent_models.py) rolled from the
+    """Yields (k, physical frame on dev): a latent-step model (stellargx/latent_models.py) rolled from the
     AE encodings of the window's last two frames and decoded through the AE's bottleneck expand ->
     decode (PROB-PLAN.md 2.6 / 2.7). The rolled states go to _S['latent'] when --store-latent."""
     import math
@@ -378,6 +399,15 @@ def lat_stepper(spec, window, dev, steps, args, member=0, seed=0):
         print(f"  ls-center: l_bar of this run {np.round(lbr, 3).tolist()} ({src}) replaces the global {np.round(np.asarray(pca['l_bar']), 3).tolist()} "
               f"(offset {np.round((lbr - np.asarray(pca['l_bar'])) / np.asarray(pca['sigma_l']), 2).tolist()} std)", flush=True)
         pca = dict(pca, l_bar=lbr)
+    if getattr(args, "ls_window", None):  # level from the run's own history before this start only
+        if not getattr(args, "ls_truth", None):
+            raise SystemExit("--ls-window needs --ls-truth <the run's truth.npz> (its per-frame rms gives the per-frame log scale)")
+        lbr_o = np.asarray(pca["l_bar"])
+        lbr = window_log_scale(args.ls_truth, str(_S["run_path"]), float(_S["t_end"]), float(args.ls_window), float(dc["norm_min_scale"]))
+        print(f"  ls-window: l_bar from the {args.ls_window:g} units ending at the start (t {float(_S['t_end']) - float(args.ls_window):.2f}-"
+              f"{float(_S['t_end']):.2f}) {np.round(lbr, 3).tolist()} replaces {np.round(lbr_o, 3).tolist()} "
+              f"(shift {np.round(lbr - lbr_o, 3).tolist()} in log scale)", flush=True)
+        pca = dict(pca, l_bar=lbr)
     smap = StateMap(pca, dev)
     if smap.dim != model.dim:
         raise SystemExit(f"{path}: state dim {smap.dim} (pca) != model dim {model.dim}")
@@ -418,6 +448,35 @@ def lat_stepper(spec, window, dev, steps, args, member=0, seed=0):
     if args.check_latent:
         check_latent(args.check_latent, u[1], ls[1], smap, float(_S["t_end"]), args.check_tol)
     s_prev, s = smap.to_state(u[:1], ls[:1]), smap.to_state(u[1:], ls[1:])
+    # start-state ablation (paper Sec. 4.7, "another run's state"): --save-init writes the start state's PCA coordinates c
+    # and stops; --init-c replaces c of both start frames (own: unchanged; mean: 0, the training mean; file:<npz>: a donor's
+    # c from its --save-init file). The log-scale part, geometry, level, seeds and decoder stay the run's own.
+    n_pc = smap.n_pc
+    if getattr(args, "save_init", None):
+        if int(member) == 0:
+            os.makedirs(os.path.dirname(os.path.abspath(args.save_init)), exist_ok=True)
+            np.savez(args.save_init, c_prev=s_prev[0, :n_pc].cpu().numpy(), c=s[0, :n_pc].cpu().numpy(), u=u.cpu().numpy(),
+                     ls=ls.cpu().numpy(), s_norm=float(s.norm()), t_end=float(_S["t_end"]), run_path=str(_S["run_path"]), model=spec, n_pc=n_pc)
+            print(f"  save-init: {args.save_init}: |s| {float(s.norm()):.4f}, |c| {float(s[0, :n_pc].norm()):.4f}, t_end {float(_S['t_end']):.3f}", flush=True)
+        return
+    mode = getattr(args, "init_c", "own") or "own"
+    s_own = float(s.norm())
+    if mode == "mean":
+        s_prev, s = s_prev.clone(), s.clone()
+        s_prev[:, :n_pc] = 0.0
+        s[:, :n_pc] = 0.0
+        print(f"  init-c mean: c of both start frames set to 0 (training mean); l kept {s[0, n_pc:].cpu().numpy().round(3)}; |s| own {s_own:.4f} -> {float(s.norm()):.4f}", flush=True)
+    elif mode.startswith("file:"):
+        dz = np.load(mode[5:], allow_pickle=True)
+        if int(dz["n_pc"]) != n_pc:
+            raise SystemExit(f"{mode}: n_pc {int(dz['n_pc'])} != {n_pc}")
+        s_prev, s = s_prev.clone(), s.clone()
+        s_prev[0, :n_pc] = torch.as_tensor(dz["c_prev"], dtype=s.dtype, device=s.device)
+        s[0, :n_pc] = torch.as_tensor(dz["c"], dtype=s.dtype, device=s.device)
+        print(f"  init-c donor: c of both start frames from {mode[5:]} (run {dz['run_path']}, t_end {float(dz['t_end']):.3f}); "
+              f"l kept {s[0, n_pc:].cpu().numpy().round(3)}; |s| own {s_own:.4f} -> {float(s.norm()):.4f}", flush=True)
+    elif mode != "own":
+        raise SystemExit(f"--init-c {mode}: own, mean or file:<npz>")
     sd = 1000 * int(_S["window"]) + int(member) + int(seed)
     gen = torch.Generator(device=dev)  # latent noise eps
     gen.manual_seed(sd)
@@ -509,7 +568,8 @@ def roll(args):
     if args.dt_step is not None:  # a model whose step is not the preset's frame spacing 
         dt = float(args.dt_step)
     t_end = float(times[k_end])
-    _S.update(run_path=meta["path"], geo_raw=meta.get("geo_raw"), window=widx, t_end=t_end, latent=None)
+    _S.update(run_path=meta["path"], geo_raw=meta.get("geo_raw"), window=widx, t_end=t_end, latent=None,
+              pflux=bool(getattr(args, "pflux", False)))
     pool = get_context("fork").Pool(args.workers)  # before CUDA is initialized
     if torch.cuda.is_available():
         dev = torch.device(f"cuda:{int(os.environ.get('SLURM_LOCALID', 0)) % torch.cuda.device_count()}")
@@ -519,11 +579,17 @@ def roll(args):
           f"{f', member {member} of {M}' if M > 1 else ''}, {args.steps} steps of {dt}", flush=True)
     G0 = window[-1].numpy()
     rms0, zon0 = diag_np(G0)
-    _, Q0, S0 = _physics((-1, G0))
+    _, Q0, S0, P0 = _physics((-1, G0))
     if kind == "gx":
         stepper = gx_stepper(spec, window, dev, args.steps)
     else:
         stepper = lat_stepper(spec, window, dev, args.steps, args, member, args.seed)
+        if getattr(args, "save_init", None):  # the generator stops after writing the start state
+            for _ in stepper:
+                pass
+            pool.close()
+            pool.join()
+            return
     rms, zon, snaps, snap_k, phys = [], [], [], [], {}
     pending = collections.deque()
     blow, t0 = -1, time.time()
@@ -544,8 +610,8 @@ def roll(args):
         if (k + 1) % args.phys_every == 0 or bad:
             pending.append(pool.apply_async(_physics, ((k, P.cpu().numpy()),)))
             while len(pending) > args.max_pending:
-                kk, Q, S = pending.popleft().get()
-                phys[kk] = (Q, S)
+                kk, Q, S, Pg = pending.popleft().get()
+                phys[kk] = (Q, S, Pg)
         if (k + 1) % args.snap_every == 0:
             snaps.append(P.cpu().numpy().astype(np.float16))
             snap_k.append(k)
@@ -558,13 +624,15 @@ def roll(args):
             print(f"[{rank}] step {k + 1}: {time.time() - t0:.0f} s, RMS/start {np.sqrt((r ** 2).mean(axis=(1, 2))) / np.sqrt((rms0 ** 2).mean(axis=(1, 2)))}, "
                   f"{len(pending)} physics pending", flush=True)
     while pending:
-        kk, Q, S = pending.popleft().get()
-        phys[kk] = (Q, S)
+        kk, Q, S, Pg = pending.popleft().get()
+        phys[kk] = (Q, S, Pg)
     pool.close()
     pool.join()
     ks = np.array(sorted(phys))
     os.makedirs(args.out, exist_ok=True)
     extra = dict(member=member, seed=int(args.seed), kind=kind)
+    if _S.get("pflux"):  # particle flux per species of every physics frame (same field solve as Q)
+        extra.update(P=np.stack([phys[k][2] for k in ks]), P0=P0)
     if args.store_latent and _S.get("latent"):
         extra["latent"] = np.asarray(_S["latent"], np.float32)  # (steps, dim) rolled state
     fname = f"w{widx}_m{member}.npz" if kind == "lat" else f"w{rank}.npz"
@@ -886,6 +954,11 @@ def main():
     ap.add_argument("--ls-center", help="lat: states.npz of a multi-run prep (l_bar_run, run_path): center the log scale of the rolled run as that prep did")
     ap.add_argument("--ls-truth", help="lat: truth.npz of the rolled run (long_rollout truth): when --ls-center has no "
                                        "l_bar_run row for it, center its log scale on the mean log per-species RMS of its train frames")
+    ap.add_argument("--ls-window", type=float, default=None, help="lat: level from the run's own history: l_bar from its truth "
+                    "frames in the WIDTH units ending at the start frame (needs --ls-truth; applied after --ls-center)")
+    ap.add_argument("--save-init", help="lat: save the start state's PCA coordinates (c of both start frames) to this npz and exit (no roll)")
+    ap.add_argument("--init-c", default="own", help="lat: initial PCA coordinates c: own | mean (0, the training mean) | file:<npz of --save-init>")
+    ap.add_argument("--pflux", action="store_true", help="roll: also record the particle flux per species of every physics frame (keys P, P0)")
     ap.add_argument("--check-latent", help="lat: npz with a stored latent series (probe run_XX.npz or states.npz) to "
                                            "compare the start frame's encoding with")
     ap.add_argument("--check-tol", type=float, default=1e-3, help="lat: relative tolerance of --check-latent")
