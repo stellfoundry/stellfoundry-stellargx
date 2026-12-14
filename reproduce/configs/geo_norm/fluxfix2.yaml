@@ -1,0 +1,20 @@
+# geometry z-scoring statistics of the data module of logs/gx-vit/exp-aebn-c3xs-s05-bn256-reg-geoall-cb-fluxfix2-5637984 (16 runs): meta['geo'] = (geo_raw - mean) / std
+# written by script/geo_norm.py; use as data.geo_norm in a preset
+source: logs/gx-vit/exp-aebn-c3xs-s05-bn256-reg-geoall-cb-fluxfix2-5637984
+n_runs: 16
+names: [s, zeta_center, tprim_ion, fprim_ion, q, rmaj, bmag0, gds2_0, gbdrift0, mirror_ratio,
+  gradpar_mean, grho_flux_avg]
+mean: [0.421, 0.315, 2.0, 0.75, 1.1226047277450562, 5.509177207946777, 1.0504116415977478,
+  2.1983654499053955, 0.01500698458403349, 1.1435719806221614, 0.07401807140558958,
+  1.2168663098854973]
+std: [0.37900000000000006, 0.31500000000000006, 1.0, 0.25, 0.054477810859680176, 0.04799895018748283,
+  0.015386852962125441, 0.782102914897949, 0.08593778342371394, 0.0939071694224973,
+  0.00898205463112403, 0.01996791431504008]
+runs: [exp-n125-s0.042-z0.0-fp0.5-0.5-tp1.0-3.0, exp-n125-s0.042-z0.0-fp0.5-0.5-tp3.0-3.0,
+  exp-n125-s0.042-z0.0-fp1.0-1.0-tp1.0-3.0, exp-n125-s0.042-z0.0-fp1.0-1.0-tp3.0-3.0,
+  exp-n125-s0.042-z0.63-fp0.5-0.5-tp1.0-3.0, exp-n125-s0.042-z0.63-fp0.5-0.5-tp3.0-3.0,
+  exp-n125-s0.042-z0.63-fp1.0-1.0-tp1.0-3.0, exp-n125-s0.042-z0.63-fp1.0-1.0-tp3.0-3.0,
+  exp-n125-s0.8-z0.0-fp0.5-0.5-tp1.0-3.0, exp-n125-s0.8-z0.0-fp0.5-0.5-tp3.0-3.0,
+  exp-n125-s0.8-z0.0-fp1.0-1.0-tp1.0-3.0, exp-n125-s0.8-z0.0-fp1.0-1.0-tp3.0-3.0,
+  exp-n125-s0.8-z0.63-fp0.5-0.5-tp1.0-3.0, exp-n125-s0.8-z0.63-fp0.5-0.5-tp3.0-3.0,
+  exp-n125-s0.8-z0.63-fp1.0-1.0-tp1.0-3.0, exp-n125-s0.8-z0.63-fp1.0-1.0-tp3.0-3.0]

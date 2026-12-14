@@ -1,0 +1,15 @@
+# Data preset (ref 27, one run): campaign step 3b, exp4-w7x reference geometries beyond ref 21 (script/make_ref_presets.py).
+# Same reader and splits as config/ref21/: stage-4 frames of gx.gdist.nc.Time_*.nc at frame stride 2, 60-unit
+# blocks, geometry z-scored with the frozen AE's statistics (config/geo_norm/fluxfix2.yaml).
+
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  geo_norm: config/geo_norm/fluxfix2.yaml   # the AE's geometry statistics
+  expdir_glob_patterns:
+    - "exp4-w7x_ref_27/exp-n125-s0.211-z0.0-fp0.5-0.5-tp1.0-3.0"
+  restart_glob: "gx.gdist.nc.Time_*.nc"
+  stages_csv: exp4-stages.csv
+  frame_stride: 2
+  split_by: block
+  block_len: 60.0

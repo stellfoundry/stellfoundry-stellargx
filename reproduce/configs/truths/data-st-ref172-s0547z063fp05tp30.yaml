@@ -1,0 +1,15 @@
+# One-run all-stage preset (script/eval-launch/make_al_truths.py) of exp4-w7x_ref_172/exp-n125-s0.547-z0.63-fp0.5-0.5-tp3.0-3.0: the AL gate's held-out truth; t 0-600, stride 2.
+# Do not edit; regenerate.
+
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  geo_norm: config/geo_norm/aes-C3.yaml
+  expdir_glob_patterns:
+    - "exp4-w7x_ref_172/exp-n125-s0.547-z0.63-fp0.5-0.5-tp3.0-3.0"
+  restart_glob: "gx.gdist.nc.Time_*.nc"
+  t_range: [0.0, 600.0]
+  norm_min_scale: 1.0e-8   # the AE's per-frame scale floor is 1e-3, above the field RMS in the first ~30 units of the linear phase
+  frame_stride: 2
+  split_by: block
+  block_len: 60.0

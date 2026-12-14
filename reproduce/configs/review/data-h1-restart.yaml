@@ -1,0 +1,15 @@
+# Card 2026-11-27b item 6 (restart pilot): heldout-h1 (exp4-w7x_ref_21/exp-n125-s0.463-z0.0-fp0.5-0.5-tp3.0-3.0) from 149.5,
+# stride 2 counted from the first saved frame in range, so the frames are 149.5, 150.0005 (= t_c, the G2 branch start
+# gx.restart.nc.Time_150.000486.nc), 150.5, ... Used by script/eval-launch/restart_pilot_states.py. Do not edit.
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  expdir_glob_patterns:
+  - exp4-w7x_ref_21/exp-n125-s0.463-z0.0-fp0.5-0.5-tp3.0-3.0
+  restart_glob: gx.gdist.nc.Time_*.nc
+  t_range: [149.4, 600.0]
+  frame_stride: 2
+  split_by: block
+  block_len: 60.0
+  geo_norm: config/geo_norm/aes-C3.yaml
+  manifest_path: data_manifests/review-h1-restart.json

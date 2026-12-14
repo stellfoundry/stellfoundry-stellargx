@@ -1,0 +1,353 @@
+seed_everything: 1234
+
+trainer:
+  accelerator: gpu
+  strategy:
+    class_path: gx_vit.DynamicHSDPStrategy
+    init_args:
+      gpus_per_node: 8
+  devices: auto
+  accumulate_grad_batches: 1
+  precision: 32-true
+  max_epochs: 200
+  log_every_n_steps: -1
+  use_distributed_sampler: true
+  limit_train_batches: 1.0
+  limit_val_batches: 1.0
+  limit_test_batches: 1.0
+  limit_predict_batches: 1.0
+  num_sanity_val_steps: 0
+  check_val_every_n_epoch: 10
+  gradient_clip_val: 0.3
+  gradient_clip_algorithm: norm
+
+  logger:
+    class_path: lightning.pytorch.loggers.TensorBoardLogger
+    init_args:
+      save_dir: logs
+      name: gx-vit
+
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelSummary
+      init_args:
+        max_depth: -1
+    - class_path: lightning.pytorch.callbacks.TQDMProgressBar
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        filename: "checkpoint-{epoch:02d}-{val_loss:.4f}"
+        monitor: val_loss
+        mode: min
+        save_top_k: 3
+        save_last: false
+        every_n_epochs: 1
+    # last.ckpt = most recent epoch, always. Lightning only refreshes a monitored
+    # callback's save_last when a new top-k checkpoint is written; with a flat
+    # val_loss (frozen encoder/decoder: validation never runs the propagator)
+    # that stops after the third epoch. An unmonitored top-1 checkpoint named
+    # "last" is rewritten every epoch instead.
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        filename: last
+        save_top_k: 1
+        every_n_epochs: 1
+        enable_version_counter: false
+        # AES 2026-10-22: written at the end of EVERY training epoch, not only on validation end (validation runs every 10
+        # epochs, so last.ckpt lagged up to 9 epochs: XS1's final checkpoint is epoch 599 of 606, a TIMEOUT link loses up to 9)
+        save_on_train_epoch_end: true
+    - class_path: gx_vit.GPTLTimerCallback
+      init_args:
+        enabled: true
+        output_dir: "logs/gx-vit/${oc.env:LOG_VERSION,exp-local}/gptl_output"
+    - class_path: gx_vit.OutputSavingCallback
+      init_args:
+        val_save_outputs: false
+        val_output_dir: "val_outputs"
+        val_save_n_batches: -1
+        test_save_outputs: false
+        test_output_dir: "test_outputs"
+        test_save_n_batches: -1
+        predict_save_outputs: true
+        predict_output_dir: "predict_outputs"
+        predict_save_n_batches: -1
+    # - class_path: gx_vit.LearnRateModifier
+    #   init_args:
+    #     new_lr: 1e-5
+
+model:
+  n_species: 2
+  Nm: 4     # only m=0..3 needed: field_solve uses m=0,1; heat/particle flux add m=2,3 (see data.Nm below)
+  Nl: 4
+  ntheta: 96                          # points along the magnetic field line (GX theta grid, "Nz" in its
+                                        # files): real space, not a Fourier mode. Formerly misnamed kz;
+                                        # kz is still accepted as an alias so earlier runs' configs load.
+  kx: 83
+  ky: 42
+  ri: 2
+  Tin: 8
+  patch_size: [8, 12, 6]
+  # patch_size: [4, 6, 3]
+  # patch_size: [2, 3, 3]
+  embed_dim: 512
+  spatial_depth: 4
+  temporal_depth: 4
+  velocity_depth: 2              # Hermite-Laguerre attention stages; 0 = disabled
+  vel_dim: 32                    # embedding dim per (m,l) velocity token
+  vel_num_heads: 4               # attention heads for velocity encoder
+  use_separable_patch_embed: true   # avoids MIOpen issue #5514 (large-batch Conv3d slow GEMM)
+  patch_embed_mid_dim: null      # intermediate channels in separable embed; null = embed_dim//2
+  num_heads: 8
+  mlp_ratio: 4.0
+  dropout: 0.0
+  use_activation_checkpointing: true
+  warmup_epochs: 10
+  optimizer:
+    class_path: torch.optim.AdamW
+    init_args:
+      lr: 0.0003
+      weight_decay: 0.0003
+  lr_scheduler:
+    class_path: torch.optim.lr_scheduler.CosineAnnealingLR
+    init_args:
+      T_max: 190
+      eta_min: 1.0e-6
+  # lr_scheduler:
+  #   class_path: torch.optim.lr_scheduler.ReduceLROnPlateau
+  #   init_args:
+  #     patience: 10
+  #     factor: 0.5
+  loss_type: log_mse         # log_mse: equal gradient weight across amplitude range (fix #2)
+  charbonnier_eps: 0.01
+  loss_amp_weighted: true    # weight main loss by target amplitude (fix #1)
+  loss_amp_weight: 1.0
+  loss_phase_weight: 0.1
+  loss_moment_weight: 1.0   # auxiliary loss on density, upar, tpar, tperp
+  loss_moment_weights: null # per-moment weight [density, upar, tpar, tperp], normalized to
+                            # mean=1. null = uniform (current default). exp5-7 analysis found
+                            # Tperp's MSE grows 7.4x over rollout vs 2.6-4.1x for the others,
+                            # and it's the largest-magnitude named moment by far — a candidate
+                            # for upweighting, e.g. [1.0, 1.0, 1.0, 3.0].
+  loss_gain_weight: 0.0     # 0 = gain head disabled (gain head incompatible with predict_residual)
+  loss_transport_weight: 0.1   # transport proxy: Im(Φ_approx* × T_perp) coherence
+  loss_flux_weight: 0.0        # real heat-flux/particle-flux loss (field_solve + Bessel-
+                                # weighted moment sums, differentiable torch port of
+                                # script/compute_moments_and_field.py, validated to ~1e-7
+                                # rel err vs native GX). log-magnitude MSE between predicted
+                                # and true HeatFlux_st/ParticleFlux_st. Needs geometry in
+                                # batch meta (added to distdataset.GXFrameDataset) — raises
+                                # if missing. 0 = disabled (current default). Candidate to
+                                # replace/complement loss_transport_weight's crude proxy,
+                                # e.g. 0.1-0.3 alongside loss_transport_weight: 0.
+  use_gain_head: false       # disabled: gain amplifies x_in[-1] for high-kperp modes → 4× heat flux bias
+  use_geometry_conditioning: true   # default as of 2026-09: inject meta["geo"] (12-value flux-tube
+                                     # geometry + gradient-drive descriptor — see
+                                     # distdataset.GEO_FEATURE_NAMES) into z_next via
+                                     # GeometryEmbedding. Requires dataset_type raw/raw_segmented
+                                     # (meta["geo"] isn't populated in chunk mode) — set this false
+                                     # explicitly if using dataset_type: chunk, or it will raise.
+                                     # n_geo: 12 (default).
+  loss_ml_decay: 1.0        # (m,l) weight decay: w[m,l] ∝ exp(-decay*(m+l))
+  predict_residual: true
+  weights_path: null  # set to a checkpoint path to load model weights only (fresh optimizer/epoch)
+  init_encoder_decoder_from: null  # set to a checkpoint path (typically a propagator_type=none
+                                    # run) to warm-start encode()/decode() weights only, strict=False
+                                    # (propagator.* is expected missing — left randomly initialized).
+                                    # Use with propagator_type != none and freeze_encoder_decoder to
+                                    # isolate propagator learning against a good, fixed encoder/decoder
+                                    # instead of both co-adapting from scratch.
+  freeze_encoder_decoder: false    # true: requires_grad=False on every param outside model.propagator
+                                    # (requires propagator_type != none). Pair with
+                                    # init_encoder_decoder_from so what's frozen is actually trained,
+                                    # not random.
+  bottleneck_dim: 0                 # > 0: compact latent u of this many numbers between encoder and
+                                    # decoder (LatentBottleneck: learned queries pool the encoder tokens
+                                    # into u; the decoder rebuilds the tokens from u). The only path to
+                                    # the decoder, so u is the frame's state. propagator_type none and
+                                    # predict_residual false only. Train as a frame autoencoder:
+                                    # data.Tin=1, model.Tin=1, target_gap 0, data.rollout_steps=3
+                                    # (frames t, t+1, t+2 for the latent losses below).
+  bottleneck_queries: 8             # learned queries pooling the encoder tokens
+  bottleneck_depth: 2               # transformer blocks after the decoder-side token reconstruction
+  bottleneck_geo: false             # true: the geometry vector (meta["geo"]) enters the decoder side,
+                                    # so u need not carry the run's static description
+  latent_smooth_weight: 0.0         # bottleneck: |u(t+1) - 2u(t) + u(t-1)|^2 / var(u)
+  latent_pred_weight: 0.0           # bottleneck: error of a linear map (u(t), u(t-1)) -> u(t+1) / var(u)
+  latent_roundtrip_weight: 0.0      # bottleneck: |compress(encode(decode(u))) - u|^2 / var(u)
+  latent_scale_weight: 0.1          # bottleneck with latent losses: (mean u^2 - 1)^2, fixes u's scale
+  train_shift_aug: false            # true: random binormal (y) shift per training sample, G(ky_j) *= exp(i j phi):
+                                    # an exact symmetry (GX 'fix aspect' twist-and-shift links equal ky; x shifts
+                                    # are not continuous symmetries). Flux and spectra are unchanged.
+  stats_ckpt_windows: 0             # > 0: RolloutStatsCheckpoint — after each validation, free rollouts over this
+                                    # many validation windows per rank; per-ky energy mean/std vs truth gives
+                                    # val_stats_score; the best epoch is saved as checkpoints/best_stats.ckpt
+  train_rollout_steps: 1   # >1: unroll this many autoregressive steps per training batch (own predictions
+                            # fed back in, detached) to reduce rollout exposure bias; needs data.rollout_steps >= this
+  train_noise_std: 0.0      # >0: std of Gaussian noise added to x_in during training (normalized units),
+                            # to mimic imperfect self-generated input seen during predict-time rollout
+  train_rollout_curriculum_epochs: 0  # >0: ramp train_rollout_steps linearly from 1 to its
+                                       # target over this many epochs, instead of fixing it
+                                       # from epoch 0. 0 = current behavior (immediate target).
+  train_bptt_window: 0                # >0: keep this many trailing rollout transitions attached
+                                       # to the autograd graph (not detached) so later-step loss
+                                       # can backprop into earlier steps. 0 = current behavior
+                                       # (every transition detached). Increases retained-graph
+                                       # memory — test on the cheapest rollout config first.
+  train_loss_frames: 0                # >0 (latent rollout only): of the train_rollout_steps
+                                       # frames, only this many random frames k >= 1 get a loss
+                                       # each step (unbiased estimate of the mean over frames, as
+                                       # in HNODE's long-rollout training: 12 of 200). The rollout
+                                       # itself still runs to the end, so late frames' gradients
+                                       # reach every propagator step. Other frames are decoded
+                                       # under no_grad (predict_residual needs them as the next
+                                       # base). 0 = every frame. Requires train_bptt_window: 0.
+  train_diffusion_forcing: false      # diffusion-forcing style training: independent per-frame
+                                       # noise level (sampled from [train_df_sigma_min,
+                                       # train_df_sigma_max]) injected into every frame the model
+                                       # conditions on (initial window + fed-back rollout
+                                       # predictions), with the level itself given to the model as
+                                       # conditioning (StellarFormer's noise_embed) so it can tell
+                                       # "clean" from "several-steps-old guess" instead of being
+                                       # blindly robust to one fixed magnitude. Supersedes
+                                       # train_noise_std (mutually exclusive — set that to 0 when
+                                       # enabling this). Predict/eval always condition at sigma=0
+                                       # (assumed clean) — no extra inference cost.
+  train_df_sigma_min: 0.001
+  train_df_sigma_max: 0.05            # unvalidated — start near/above train_noise_std's 0.01 and sweep
+  propagator_type: none                # opt-in latent-only rollout: for steps k>0 of a multi-step
+                                        # rollout (train_rollout_steps>1, or predict_step), advance
+                                        # z_next forward with a learned propagator instead of
+                                        # decoding to G and re-running the full encoder on a shifted
+                                        # window. "none" (default): unchanged decode-and-reencode
+                                        # behavior. "lstm": per-spatial-token LSTMCell over z_next's
+                                        # (N=588, E=embed_dim) tokens (see LSTMPropagator). "koopman":
+                                        # linear operator in a learned koopman_dim-wide lifted space,
+                                        # stable by construction (see KoopmanPropagator). "node" and
+                                        # "hnode" share one second-order latent model per token
+                                        # (du/dt = J, dJ/dt = -N_theta(u, J; geo), N_theta = HNODE's
+                                        # CrossAttnTransformer, imported from $HNODE_SRC) and start
+                                        # from two frames; "node" integrates it with explicit RK4,
+                                        # "hnode" with HybridNODESolver's implicit mixed-FEM Newton
+                                        # scheme (arXiv:2604.21101), so node vs hnode isolates the
+                                        # integrator. Not supported with train_diffusion_forcing.
+  koopman_dim: 128                     # only used when propagator_type: koopman — width of the
+                                        # linear-dynamics lifted space (must be even; paired 2x2
+                                        # rotation-scaling blocks)
+  hnode_dim: 64                        # only used when propagator_type: node or hnode — width of
+                                        # the lifted space handed to the HNODE RHS network
+                                        # (CrossAttnTransformer); kept small deliberately, matching
+                                        # the scale its authors validated it at (their own examples:
+                                        # 3-~100), not embed_dim=512.
+  node_dt: 0.1                         # only used when propagator_type: node or hnode — time per
+                                        # frame in latent units (RK4 step for "node", HNODE cell size
+                                        # h for "hnode"). Sets J's scale: J = (L_t - L_{t-1}) / h.
+  hnode_cells: 5                       # only used when propagator_type: hnode — cells (frames) per
+                                        # Newton-solved window. Changes speed/memory only, not the
+                                        # solution; dense Jacobian per token is (hnode_dim*(2*cells+3))^2.
+  propagator_geo_cond: false           # node/hnode: also feed geometry (meta["geo"]) to N_theta as
+                                        # z-tokens (requires use_geometry_conditioning). Off by default:
+                                        # geometry already enters z via the encoder, and 12 extra tokens
+                                        # make N_theta's vmap(jacrev) far more memory hungry (OOM at
+                                        # hnode_dim 64).
+  hnode_max_iters: 100                 # hnode Newton iterations per window (HNODE default). For
+                                        # long predict rollouts, cap it (e.g. 20) so a stalled window
+                                        # cannot burn 100 full Jacobian evaluations.
+  hnode_tol: 1.0e-12                   # hnode Newton absolute residual tolerance (HNODE default);
+                                        # 1e-8 is plenty for inference.
+  hnode_linear_solver: dense           # hnode Newton linear solve: dense (one batched LU on the
+                                        # full window Jacobian) or block (forward substitution over
+                                        # cells; same result to round-off, far less memory for large
+                                        # hnode_dim / hnode_cells, not faster at hnode_dim=64).
+  hnode_stiffness_weight: 0.0          # hnode only: weight on the stiffness penalty
+                                        # mean ||h^2 dN/du||^2 + ||h dN/dJ||^2 at the solved window
+                                        # states (Hutchinson estimate, one extra VJP per window).
+                                        # Keeps N_theta from stiffening, which otherwise makes Newton
+                                        # need ever more iterations as training goes on. 0 = off.
+                                        # Logged as train_hnode_stiffness (unweighted; only when
+                                        # > 0); train_hnode_newton_iters is always logged.
+  hnode_checkpoint_windows: false      # hnode only: activation checkpointing per window. The
+                                        # forward pass keeps only each window's (J, u); backward
+                                        # re-solves windows one at a time with autograd. Needed for
+                                        # long training rollouts (each window's graph is several GiB
+                                        # at 588 tokens); costs about 2x the solve time.
+  pca_lift_path: null                  # only used when propagator_type: node or hnode — path to a
+                                        # .pt basis from compute_pca_basis.py ({"mean": (E,),
+                                        # "components": (k>=hnode_dim, E)}) fit on the frozen
+                                        # encoder's own z output (post geometry-conditioning). When
+                                        # set, replaces the learned lift/project nn.Linear pair with
+                                        # fixed PCA maps (project = lift's pseudo-inverse, since PCA
+                                        # components are orthonormal) — no trainable entry/exit
+                                        # params at all. Pair with init_encoder_decoder_from +
+                                        # freeze_encoder_decoder so the RHS network is the only
+                                        # trainable part of the model. null (default): unchanged
+                                        # learned-Linear behavior.
+  pca_lift_scope: frame                # default since 2026-10-01 (global lift). node/hnode: "token" = the basis is per
+                                        # token (dim embed_dim, compute_pca_basis.py) and the
+                                        # propagator runs one hnode_dim state per token (588 per
+                                        # frame, uncoupled); "frame" = the basis is over the whole
+                                        # flattened frame latent (dim tokens*embed_dim,
+                                        # global_pca_bottleneck.py) and the propagator runs ONE
+                                        # hnode_dim state per frame, as in the HNODE paper.
+                                        # With pca_lift_path null the lift is learned (nn.Linear)
+                                        # at the same scope: per token E -> hnode_dim, or per frame
+                                        # (tokens*E) -> hnode_dim, which suits end-to-end training
+                                        # where the encoder's latent is not fixed.
+  lift_hidden: null                    # learned lift only: null = linear; H = nonlinear lift,
+  latent_consistency_weight: 0.0       # node/hnode training: pull the rollout latent at each loss frame toward the encoder latent of the
+                                        # true window ending there (target detached; scaled by its variance); 0 = off
+                                        # Linear -> GELU -> Linear through width H each way
+                                        # (per frame, the first layer is tokens*E x H weights)
+
+data:
+  # data_root: dataset
+  # chunk_patterns:
+  #   - "ref43*fp1.0-1.0_tp5.0-5.0_t*.npz"
+  batch_size: 1
+  num_workers: 0
+  Tin: 8
+  rollout_steps: 1
+  target_gap: 1                  # frames between end of x_in and start of y_seq: 1 = predict the
+                                  # next unseen frame (default); 0 = first target frame overlaps
+                                  # x_in's last frame (reconstruction before extrapolation begins)
+  t_min: 0                       # raw mode: skip each file's first t_min frames (initial transient)
+  frame_stride: 1                # raw_segmented: keep every frame_stride-th saved frame (Campaign #3 saves every 0.25)
+  stages_csv: null               # raw_segmented: e.g. exp4-stages.csv (under data_root) -> keep four-stage runs, each from
+                                  # its own stage-4 start max(ss_start_i, ss_start_e); runs get different frame counts
+  max_drift: null                # with stages_csv: drop runs with stage-4 drift max(drift_i, drift_e) >= this (e.g. 0.2)
+  t_range: null                  # raw_segmented: [t_lo, t_hi] kept from every run (instead of stages_csv)
+  max_window_starts: null        # raw_segmented: keep only the first N window starts per run (rollouts from a fixed time)
+  split_by: window               # window: random windows (neighbours leak across splits) | run: whole runs | block: whole blocks of
+  block_len: 40.0                #   block_len time units per run go to train/val/test (raw_segmented only)
+  Nm: 4                          # keep only m=0..3 of 16 (all field_solve/heat-flux/particle-flux terms live here); must match model.Nm
+  norm_global: true              # global per-sample scale instead of per-mode (fix #3)
+  norm_per_species: true         # one scale per species; equalizes ion/electron gradient signal
+  norm_min_scale: 0.001
+  norm_ref_quantile: 0.5
+  norm_ref_weight: 0.1
+  dataset_type: raw
+  data_root: ${STELLARGX_GX_DATA}
+  nc_glob_patterns: ## approximately, need 4 nodes per file
+    - "exp-w7x_ref_172/group[01].[890]/exp-n125-fp*-tp[45].0-[45].0/gx-output.nc"
+    - "exp-w7x_ref_21/group[01].[890]/exp-n125-fp*-tp[45].0-[45].0/gx-output.nc"
+    - "exp-w7x_ref_43/group[01].[890]/exp-n125-fp*-tp[45].0-[45].0/gx-output.nc"
+    # - "exp-w7x_ref_18/group[01].[890]/exp-n125-fp*-tp[45].0-[45].0/gx-output.nc"
+    # - "exp-w7x_ref_40/group[01].[890]/exp-n125-fp*-tp[45].0-[45].0/gx-output.nc"
+    # - "exp-w7x_ref_27/group[01].[890]/exp-n125-fp*-tp[45].0-[45].0/gx-output.nc"
+    # - "exp-w7x_ref_46/group[01].[890]/exp-n125-fp*-tp[45].0-[45].0/gx-output.nc"
+  # campaign2 (exp3-w7x_ref_*): GX was restarted repeatedly, so there is no merged
+  # gx-output.nc per experiment — only per-restart gx.restart.nc.Time_*.nc segments.
+  # dataset_type: raw_segmented reads those directly (see GXSegmentedFrameDataset in
+  # src/distdataset.py); no merged file is ever written to disk. To switch to campaign2,
+  # layer one of the data-{DBG,XS,S,L,XL}.yaml presets on top of this file instead of
+  # hand-editing dataset_type/nc_glob_patterns above — each overrides just
+  # data.dataset_type and data.expdir_glob_patterns (config layering here deep-merges at
+  # the leaf-key level, so everything else in this data: block, e.g. Nm/batch_size/norm_*,
+  # still applies):
+  #   python src/gx_vit.py fit -c config/config.yaml -c config/data-S.yaml
+  #   DATA=S sbatch job-frontier.sh
+  # See config/data-XL.yaml for the full DBG/XS/S/L/XL sizing comparison (experiments,
+  # frames, TB, DDStore node-budget estimate).
+  train_fraction: 0.8
+  val_fraction: 0.1
+  seed: 1234
+  use_ddstore: true      # set true on Frontier multi-node to pre-load into RDMA memory
+  ddstore_method: 1       # 0: MPI, 1: libfabric (Slingshot)
+  ddstore_width: null     # null = all ranks in ddstore_comm share the full dataset

@@ -1,0 +1,17 @@
+# copy of -ae-scale config/gates/data-st-e27-aesC3.yaml (mirror check presets; -ae3 2026-12-10 PCA truncation test)
+# AES sign / regime check (task card 2026-11-02, -ae-scale): electron-driven, held-out geometry 27, shear 0.632.
+# Copy of data-st-one-aesC3.yaml with only the run changed; geo_norm aes-C3.yaml.
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  geo_norm: config/geo_norm/aes-C3.yaml
+  expdir_glob_patterns:
+  - exp4-w7x_ref_27/exp-n125-s0.632-z0.63-fp1.0-1.0-tp1.0-3.0
+  restart_glob: gx.gdist.nc.Time_*.nc
+  t_range:
+  - 0.0
+  - 600.0
+  norm_min_scale: 1.0e-08
+  frame_stride: 2
+  split_by: block
+  block_len: 60.0

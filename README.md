@@ -9,8 +9,8 @@ correlation times are compared with GX.
 This repository contains the source code for training and evaluating StellarGX, as described in the PASC '27 paper
 *StellarGX: Surrogate Modeling of Kinetic-Electron Gyrokinetic Turbulence for Stellarators*.
 
-> **Status: pre-release.** The code is being prepared for an open-source release and is not public yet. The license
-> will be added after institutional release approval. Interfaces will change while the code is cleaned up.
+> **Status: pre-release.** The code is being prepared for an open-source release. The license will be added after
+> institutional release approval.
 
 ## What is and is not included
 
@@ -26,11 +26,14 @@ Included:
   `stellargx/compute_moments_and_field.py`, `stellargx/physics_scores.py`)
 - evaluation: mean heat flux, fluctuation amplitude and correlation time, block test, and the persistence and
   geometry baselines (`stellargx/eval/`)
+- the analysis, figure and pipeline scripts behind the paper's numbers, the experiment configuration, and the Frontier
+  launchers and GX campaign scripts as examples (`reproduce/`; see [reproduce/README.md](reproduce/README.md) and
+  [reproduce/NUMBERS.md](reproduce/NUMBERS.md))
 
 Not included:
 
-- trained model weights, simulation data, or other binary files
-- GX itself, and the scripts that generate GX inputs (equilibria, flux-tube geometry, run campaigns)
+- trained model weights, simulation data, result tables, or other binary files
+- GX, DESC and VMEC (the campaign scripts in `reproduce/campaign/` call them)
 - HNODE (see below)
 
 ## External dependencies
@@ -74,6 +77,24 @@ The tests use small synthetic tensors with the GX snapshot layout and run on a C
 pytest -q tests
 ```
 
+## Usage
+
+The pipeline runs as modules, from a work directory that holds `config/` (set one up with
+`python -m reproduce.init_work`, see [reproduce/README.md](reproduce/README.md)). The main steps, in order:
+
+```bash
+python -m stellargx.gx_vit fit -c config/config.yaml --model config/<model>.yaml --data config/<data>.yaml   # autoencoder (multi-node: reproduce/slurm/job-frontier.sh)
+srun -n 8 python -m stellargx.latent_probe encode --ckpt-dir logs/gx-vit/<run> --out latent_probe/<name>   # encode every frame
+python -m stellargx.prep_one_latent --probe latent_probe/<name> ... --out latent_step/<state> --all-runs    # PCA latent state
+python -m stellargx.latent_step fit --out latent_step/<stepper> ...                                         # stochastic stepper
+python -m stellargx.long_rollout truth --preset config/<preset>.yaml --out long_rollout/<run>-truth         # GX reference statistics
+srun -n 8 python -m stellargx.long_rollout roll --model lat:latent_step/<stepper> --ae logs/gx-vit/<run> \
+    --preset config/<preset>.yaml --out long_rollout/<name>                                                 # ensemble rollouts
+python -m stellargx.long_rollout score ...                                                                  # scores against GX
+```
+
+Each module's docstring lists its options. The settings used for the paper are in `reproduce/slurm/README.md`.
+
 ## Data
 
 StellarGX reads GX output directly. Each run directory is expected to contain the distribution-function files
@@ -81,14 +102,15 @@ StellarGX reads GX output directly. Each run directory is expected to contain th
 coordinate, k_x, k_y, real/imaginary) and the diagnostics files `gx.out.nc.Time_*.nc` (heat flux per species in
 `Diagnostics/HeatFlux_st`, time in `Grids/time`). A per-run table of stage boundaries (end of the initial transient,
 end of linear growth, and the onset of the quasi-steady stage for each species) and per-run geometry and plasma
-features select training windows and condition the models. A full description of the expected formats will be added
-under `docs/`.
+features select training windows and condition the models; `reproduce/pipeline/analyze_stages.py` writes the stage table
+(`exp4-stages.csv`) and the data presets in `reproduce/configs/` select the runs.
 
 ## Repository layout
 
 ```
 stellargx/          package: autoencoder, data loading, decoders, latent state, stepper, rollouts, diagnostics
 stellargx/eval/     evaluation and baselines
+reproduce/          paper reproduction: pipeline, analysis and figure scripts, configs, Frontier launchers
 tests/              CPU smoke tests
 ```
 

@@ -1,0 +1,12 @@
+d512-sst geo ref172-s0295z063fp10tp10 config/eval/s4/ref172-s0295z063fp10tp10.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0295z063fp10tp10-truth
+d512-sst geo ref172-s0295z063fp10tp30 config/eval/s4/ref172-s0295z063fp10tp30.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0295z063fp10tp30-truth
+d512-sst geo ref172-s0379z00fp05tp10 config/eval/s4/ref172-s0379z00fp05tp10.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z00fp05tp10-truth
+d512-sst geo ref172-s0379z00fp05tp30 config/eval/s4/ref172-s0379z00fp05tp30.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z00fp05tp30-truth
+d512-sst geo ref172-s0379z00fp10tp10 config/eval/s4/ref172-s0379z00fp10tp10.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z00fp10tp10-truth
+d512-sst geo ref172-s0379z00fp10tp30 config/eval/s4/ref172-s0379z00fp10tp30.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z00fp10tp30-truth
+d512-sst geo ref172-s0379z063fp05tp10 config/eval/s4/ref172-s0379z063fp05tp10.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z063fp05tp10-truth
+d512-sst geo ref172-s0379z063fp05tp30 config/eval/s4/ref172-s0379z063fp05tp30.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z063fp05tp30-truth
+d512-sst geo ref172-s0379z063fp10tp10 config/eval/s4/ref172-s0379z063fp10tp10.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z063fp10tp10-truth
+d512-sst geo ref172-s0379z063fp10tp30 config/eval/s4/ref172-s0379z063fp10tp30.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0379z063fp10tp30-truth
+d512-sst geo ref172-s0463z00fp05tp10 config/eval/s4/ref172-s0463z00fp05tp10.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0463z00fp05tp10-truth
+d512-sst geo ref172-s0463z00fp05tp30 config/eval/s4/ref172-s0463z00fp05tp30.yaml ${STELLARGX_WORK}/long_rollout/ref172-s0463z00fp05tp30-truth

@@ -1,0 +1,19 @@
+# Release d512 preset (script/stages-launch/make_release_presets.py): config/stages/data-st-one.yaml with data.geo_norm config/geo_norm/aes-C3.yaml;
+# AE ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 (vit-ae-scale b2362da). Do not edit; regenerate.
+# Full-run data preset (one, exp4-w7x_ref_21/exp-n125-s0.042-z0.0-fp0.5-0.5-tp3.0-3.0): every stage from t = 0 to 600 (STAGES-PLAN.md; script/make_stage_presets.py).
+# Same reader, stride and 60-unit blocks as the stage-4 presets; `t_range` replaces the stage table, so the split blocks
+# and the truth's frame index start at t = 0 (the stage-4 presets' start at the run's stage-4 start).
+
+data:
+  manifest_path: data_manifests/ae2-d512-st-one.json
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  geo_norm: config/geo_norm/aes-C3.yaml   # the release's geometry statistics
+  expdir_glob_patterns:
+    - "exp4-w7x_ref_21/exp-n125-s0.042-z0.0-fp0.5-0.5-tp3.0-3.0"
+  restart_glob: "gx.gdist.nc.Time_*.nc"
+  t_range: [0.0, 600.0]
+  norm_min_scale: 1.0e-8   # the AE's per-frame scale floor is 1e-3, above the field RMS in the first ~30 units of the linear phase
+  frame_stride: 2
+  split_by: block
+  block_len: 60.0

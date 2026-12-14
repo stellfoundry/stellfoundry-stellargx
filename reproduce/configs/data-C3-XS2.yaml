@@ -1,0 +1,40 @@
+# AES rung XS2 (AES-PLAN section 2, written by script/make_aes_presets.py): the aes-XS set with UNIFORM stride 4 (stage 4 every unit, as aes-XS): the aes-XS2 candidate after gate XS1 failed.
+# Loader keys as config/data-AE16ALL.yaml (aes-XS: every stage, t 0-600, 60-unit blocks, per-frame normalization) plus the stage-aware sampling keys.
+# Never trained: every ref-21 run at shears 0.126 / 0.295 / 0.463 / 0.632 (32 runs, incl. the 30 of config/ref21/RUNS-heldout.txt),
+# H2 (exp-n125-s0.379-z0.0-fp0.5-0.5-tp3.0-3.0), refs 27 and 172.
+# 16 run directories; pre-stage-4 loss weighting from config/stages/bounds-c3-all.json (model.stage_bounds).
+# Stage-aware frame count (boundary rule of the docstring): 9,600 frames (600 per run; stage-4 start median
+# 186, mean 212; stage 4 = 65% of the frames), ~0.8 TB in DDStore at 80 MB/frame (anon RSS per node ~ 40 GB + 0.08 GB x frames / nodes);
+# 3M frame-samples = 300 epochs (T_max of the model preset).
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  manifest_path: data_manifests/C3-XS2-5895ed71.json
+  geo_norm: config/geo_norm/aes-C3.yaml
+  expdir_glob_patterns:
+  - exp4-w7x_ref_21/exp-n125-s0.042-*
+  - exp4-w7x_ref_21/exp-n125-s0.8-*
+  # uniform sampling: every frame_stride-th saved frame (4 x 0.25 = every unit) in every stage, as aes-XS (no stage keys)
+  restart_glob: gx.gdist.nc.Time_*.nc
+  geom_glob: gx.out.nc.Time_*.nc
+  t_range:
+  - 0.0
+  - 600.0
+  stages_csv: null
+  max_drift: null
+  norm_min_scale: 1.0e-08
+  norm_ref_quantile: 0.5
+  norm_ref_weight: 0.1
+  norm_global: true
+  norm_per_species: true
+  frame_stride: 4
+  split_by: block
+  block_len: 60.0
+  Nm: 4
+  batch_size: 1
+  num_workers: 0
+  Tin: 1
+  rollout_steps: 3
+  target_gap: 0
+  use_ddstore: true
+  ddstore_method: 1

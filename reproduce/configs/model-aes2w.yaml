@@ -1,0 +1,115 @@
+# Autoencoder model preset of the d512 encoder runs and of the I/O benchmark (job-frontier.sh MODEL=aes2w).
+# Warm-started from a smaller autoencoder's checkpoint (init_encoder_decoder_from; a larger bottleneck_dim keeps its 256 latent
+# numbers as the first 256 and zero decoder columns for the rest), the signed flux term at weight 3.0 (from a right-signed start it
+# only has to hold the sign), peak lr 2e-4 with a 2-epoch linear warm-up, the per-(species, m, l) energy term (loss_ml_energy_weight 1)
+# and per-species amplitude weights. bottleneck_dim, T_max and init_encoder_decoder_from are set on the command line for each run
+# (d512: --model.bottleneck_dim=512; see reproduce/slurm/README.md).
+model:
+  n_species: 2
+  Nm: 4
+  Nl: 4
+  ntheta: 96
+  kz: null
+  kx: 83
+  ky: 42
+  ri: 2
+  Tin: 1
+  patch_size:
+  - 8
+  - 12
+  - 6
+  embed_dim: 512
+  spatial_depth: 4
+  temporal_depth: 4
+  velocity_depth: 2
+  vel_dim: 32
+  vel_num_heads: 4
+  use_separable_patch_embed: true
+  patch_embed_mid_dim: null
+  num_heads: 8
+  mlp_ratio: 4.0
+  dropout: 0.0
+  warmup_epochs: 2
+  optimizer:
+    class_path: torch.optim.AdamW
+    init_args:
+      lr: 0.0002
+      betas:
+      - 0.9
+      - 0.999
+      eps: 1.0e-08
+      weight_decay: 0.0003
+      amsgrad: false
+      maximize: false
+      foreach: null
+      capturable: false
+      differentiable: false
+      fused: null
+  lr_scheduler:
+    class_path: torch.optim.lr_scheduler.CosineAnnealingLR
+    init_args:
+      T_max: 300
+      eta_min: 1.0e-06
+      last_epoch: -1
+  loss_type: charbonnier
+  charbonnier_eps: 0.01
+  loss_amp_weighted: true
+  loss_amp_weight: 1.0
+  loss_phase_weight: 0.1
+  loss_moment_weight: 1.0
+  loss_gain_weight: 0.0
+  loss_transport_weight: 0.1
+  loss_flux_weight: 10.0
+  loss_flux_particle_weight: 0.0
+  loss_phi_weight: 0.0
+  loss_spec_weight: 1.0
+  loss_ml_decay: 1.0
+  loss_species_weights: null
+  loss_moment_weights: null
+  loss_amp_weight_per_species: true
+  use_gain_head: false
+  use_geometry_conditioning: true
+  n_geo: 12
+  predict_residual: false
+  use_activation_checkpointing: true
+  weights_path: null
+  train_rollout_steps: 1
+  train_noise_std: 0.0
+  train_rollout_curriculum_epochs: 0
+  train_bptt_window: 0
+  train_diffusion_forcing: false
+  train_df_sigma_min: 0.001
+  train_df_sigma_max: 0.05
+  propagator_type: none
+  koopman_dim: 128
+  hnode_dim: 64
+  node_dt: 0.1
+  pca_lift_path: null
+  pca_lift_scope: frame
+  lift_hidden: null
+  hnode_cells: 5
+  propagator_geo_cond: false
+  hnode_max_iters: 100
+  hnode_tol: 1.0e-12
+  hnode_linear_solver: dense
+  hnode_stiffness_weight: 0.0
+  train_loss_frames: 0
+  latent_consistency_weight: 0.0
+  hnode_init_frames: 2
+  hnode_checkpoint_windows: false
+  init_encoder_decoder_from: logs/gx-vit/exp-aes-XS2-5730844/checkpoints/last.ckpt
+  loss_flux_signed_weight: 3.0
+  loss_ml_energy_weight: 1.0
+  freeze_encoder_decoder: false
+  bottleneck_dim: 256
+  bottleneck_queries: 8
+  bottleneck_depth: 2
+  bottleneck_geo: true
+  latent_smooth_weight: 0.1
+  latent_pred_weight: 0.1
+  latent_roundtrip_weight: 0.1
+  latent_scale_weight: 0.1
+  train_shift_aug: false
+  stats_ckpt_windows: 0
+  loss_pre_stage4_weight: 3.0
+  stage_bounds: config/stages/bounds-c3-all.json

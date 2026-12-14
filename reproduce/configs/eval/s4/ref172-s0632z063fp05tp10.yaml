@@ -1,0 +1,14 @@
+# -hnode-common eval preset (script/eval-launch/make_eval_sets.py): config/ref172/data-ref172-s0632z063fp05tp10.yaml of -hnode-ae2 with geo_norm config/geo_norm/aes-C3.yaml.
+# Run exp4-w7x_ref_172/exp-n125-s0.632-z0.63-fp0.5-0.5-tp1.0-3.0, stage 4 (the harness preset convention). Do not edit; regenerate.
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  expdir_glob_patterns:
+  - exp4-w7x_ref_172/exp-n125-s0.632-z0.63-fp0.5-0.5-tp1.0-3.0
+  restart_glob: gx.gdist.nc.Time_*.nc
+  stages_csv: exp4-stages.csv
+  frame_stride: 2
+  split_by: block
+  block_len: 60.0
+  geo_norm: config/geo_norm/aes-C3.yaml
+  manifest_path: data_manifests/hc-ref172-s0632z063fp05tp10.json

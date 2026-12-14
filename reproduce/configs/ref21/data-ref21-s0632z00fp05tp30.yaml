@@ -1,0 +1,30 @@
+# Data preset: ONE — a single Campaign #3 run, quasi-steady stage only.
+# Purpose: check whether a propagator (hnode) can learn the dynamics at all,
+# accepting overfitting; generalization across runs comes later.
+#
+#   python src/gx_vit.py fit -c config/config.yaml -c config/data-ONE.yaml
+# or via job-frontier.sh:
+#   DATA=ONE sbatch job-frontier.sh
+#
+# Campaign #3 (exp4-w7x_ref_*, stellfoundry-gx-ai/Campaign3.md) saves G (Hermite
+# m < 4) every 0.25 time units in gx.gdist.nc.Time_*.nc (200 frames per 50-unit
+# file); restart files are not read.
+#
+# Run: ref 21, s = 0.042, zeta0 = 0, fp = 0.5, tp = 3/3. Four-stage, steady
+# (drift 1% / 7%); stage 4 from t = 86.25 (max of the Q_i and Q_e starts in
+# exp4-stages.csv) to 600 = 514 time units; tau_int(Q_i) ~ 38.
+#   frame_stride 1 (0.25 apart): ~2,055 frames, ~88 GB at Nm=4 -> >= 3 nodes of DDStore (~31.5 GB/node)
+#   frame_stride 2 (0.5 apart):  ~1,028 frames, ~44 GB        -> >= 2 nodes
+# split_by block: 60-unit blocks (9: 7 train, 1 val, 1 test of 120 frames, enough for 100-step rollouts).
+
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  geo_norm: config/geo_norm/fluxfix2.yaml   # the AE's geometry statistics: this run's vector as the AE/decoder/latent step expect it
+  expdir_glob_patterns:
+    - "exp4-w7x_ref_21/exp-n125-s0.632-z0.0-fp0.5-0.5-tp3.0-3.0"
+  restart_glob: "gx.gdist.nc.Time_*.nc"
+  stages_csv: exp4-stages.csv
+  frame_stride: 2
+  split_by: block
+  block_len: 60.0

@@ -1,0 +1,31 @@
+# arm  MODEL  AE run  release state (--ls-center)  checkpoint tag   (read-only inputs from -hnode-ae3 / -hnode-ae2 / -ae-scale)
+wdfxl-ssm lat:${STELLARGX_WORK}/latent_step/ae3-wdfxl-ssm:ep255.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/ae2-wdfxl-state/states.npz ep255
+wdfxl-ss lat:${STELLARGX_WORK}/latent_step/ae3-wdfxl-ss:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/ae2-wdfxl-state/states.npz ep155
+xl3-ssm lat:${STELLARGX_WORK}/latent_step/ae3-xl3-ssm:ep255.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes-XL3-5741045 ${STELLARGX_WORK}/latent_step/ae2-xl3-state/states.npz ep255
+swxl-ssm lat:${STELLARGX_WORK}/latent_step/ae3-swxl-ssm:ep252.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aesw-XL-5763022 ${STELLARGX_WORK}/latent_step/ae2-swxl-state/states.npz ep252
+dfxl-ssm lat:${STELLARGX_WORK}/latent_step/ae3-dfxl-ssm:ep249.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aesdf-XL-5753092 ${STELLARGX_WORK}/latent_step/ae3-dfxl-state/states.npz ep249
+wdfxl-s5L4 lat:${STELLARGX_WORK}/latent_step/ae3-wdfxl-s5L4:ep59.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/ae2-wdfxl-state/states.npz ep59
+wdfxl-s5L5 lat:${STELLARGX_WORK}/latent_step/ae3-wdfxl-s5L5:ep59.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/ae2-wdfxl-state/states.npz ep59
+wdfxl-s5m lat:${STELLARGX_WORK}/latent_step/ae3-wdfxl-s5m:ep99.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/ae2-wdfxl-state/states.npz ep99
+s0-base lat:${STELLARGX_WORK}/latent_step/hc-s0-base-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-base/states.npz s0
+s0-base-s1 lat:${STELLARGX_WORK}/latent_step/hc-s0-base-s1-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-base/states.npz s0
+s0-full lat:${STELLARGX_WORK}/latent_step/hc-s0-full-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-full/states.npz s0
+s0-rand1 lat:${STELLARGX_WORK}/latent_step/hc-s0-rand1-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-rand1/states.npz s0
+s0-rand2 lat:${STELLARGX_WORK}/latent_step/hc-s0-rand2-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-rand2/states.npz s0
+s0-rand3 lat:${STELLARGX_WORK}/latent_step/hc-s0-rand3-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-rand3/states.npz s0
+s0-rand4 lat:${STELLARGX_WORK}/latent_step/hc-s0-rand4-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-rand4/states.npz s0
+s0-rand5 lat:${STELLARGX_WORK}/latent_step/hc-s0-rand5-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-rand5/states.npz s0
+# d512 (aes-r2-XL-d512; -ae2 hand-over 2026-11-15, AE2-LOG 11-15 09:3x): 6th column = roll script (the -ae2 snapshot ext/ae2-d9f1f68 + --ls-window)
+d512-sst lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-xtq3-s0:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py
+d512-det lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-det:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py
+d512-ss lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep155 script/long_rollout_d512.py
+s0-pred lat:${STELLARGX_WORK}/latent_step/hc-s0-pred-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-pred/states.npz s0
+s0-oracle lat:${STELLARGX_WORK}/latent_step/hc-s0-oracle-ssm:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aeswdf-XL-5750865 ${STELLARGX_WORK}/latent_step/hc-s0-oracle/states.npz s0
+d512-sst1 lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-xtq3-s1:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py
+d512-sst2 lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-xtq3-s2:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py
+d512-ae3 lat:${STELLARGX_WORK}/latent_step/ae3-d512-s5L5n:ep59.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep59 script/long_rollout_d512.py --store-latent
+d512-det1 lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-det-s1:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py
+d512-det2 lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-det-s2:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py
+d512-lvl25 lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-xtq3-lvl25:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py
+d512-lin1 lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-lin1:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep0 script/long_rollout_d512.py
+d512-edrv lat:${STELLARGX_WORK}/latent_step/ae2-d512-ss-stat-xtq3-edrv:last.pt ${STELLARGX_WORK}/logs/gx-vit/exp-aes2-XLdec-d512-5880262 ${STELLARGX_WORK}/latent_step/ae2-d512-state/states.npz ep395 script/long_rollout_d512.py

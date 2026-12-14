@@ -1,0 +1,98 @@
+# Autoencoder data preset C3-L (written by python -m reproduce.pipeline.make_aes_presets; scaling points of fig:scaling(b)): refs 21, 17, 15, 18, 3, 42, 43, 45, 9 at shears 0.042 / 0.211 / 0.379 / 0.547 / 0.716 / 0.8; H2 out (431 runs).
+# Loader keys as config/data-AE16ALL.yaml (aes-XS: every stage, t 0-600, 60-unit blocks, per-frame normalization) plus the stage-aware sampling keys.
+# Never trained: every ref-21 run at shears 0.126 / 0.295 / 0.463 / 0.632 (32 runs, incl. the 30 of config/ref21/RUNS-heldout.txt),
+# H2 (exp-n125-s0.379-z0.0-fp0.5-0.5-tp3.0-3.0), refs 27 and 172.
+# 431 run directories; pre-stage-4 loss weighting from config/stages/bounds-c3-all.json (model.stage_bounds).
+# Stage-aware frame count (boundary rule of the docstring): 258,600 frames (600 per run; stage-4 start median
+# 190, mean 215; stage 4 = 59% of the frames), ~20.7 TB in DDStore at 80 MB/frame (anon RSS per node ~ 40 GB + 0.08 GB x frames / nodes);
+# 5M frame-samples = 19 epochs (T_max of the model preset).
+data:
+  dataset_type: raw_segmented
+  data_root: ${STELLARGX_GX_DATA}
+  manifest_path: data_manifests/C3-L-6fe65c23.json
+  geo_norm: config/geo_norm/aes-C3.yaml
+  expdir_glob_patterns:
+  - exp4-w7x_ref_21/exp-n125-s0.042-*
+  - exp4-w7x_ref_21/exp-n125-s0.211-*
+  - exp4-w7x_ref_21/exp-n125-s0.379-z0.0-fp0.5-0.5-tp1.0-3.0
+  - exp4-w7x_ref_21/exp-n125-s0.379-z0.0-fp1.0-1.0-tp1.0-3.0
+  - exp4-w7x_ref_21/exp-n125-s0.379-z0.0-fp1.0-1.0-tp3.0-3.0
+  - exp4-w7x_ref_21/exp-n125-s0.379-z0.63-fp0.5-0.5-tp1.0-3.0
+  - exp4-w7x_ref_21/exp-n125-s0.379-z0.63-fp0.5-0.5-tp3.0-3.0
+  - exp4-w7x_ref_21/exp-n125-s0.379-z0.63-fp1.0-1.0-tp1.0-3.0
+  - exp4-w7x_ref_21/exp-n125-s0.379-z0.63-fp1.0-1.0-tp3.0-3.0
+  - exp4-w7x_ref_21/exp-n125-s0.547-*
+  - exp4-w7x_ref_21/exp-n125-s0.716-*
+  - exp4-w7x_ref_21/exp-n125-s0.8-*
+  - exp4-w7x_ref_17/exp-n125-s0.042-*
+  - exp4-w7x_ref_17/exp-n125-s0.211-*
+  - exp4-w7x_ref_17/exp-n125-s0.379-*
+  - exp4-w7x_ref_17/exp-n125-s0.547-*
+  - exp4-w7x_ref_17/exp-n125-s0.716-*
+  - exp4-w7x_ref_17/exp-n125-s0.8-*
+  - exp4-w7x_ref_15/exp-n125-s0.042-*
+  - exp4-w7x_ref_15/exp-n125-s0.211-*
+  - exp4-w7x_ref_15/exp-n125-s0.379-*
+  - exp4-w7x_ref_15/exp-n125-s0.547-*
+  - exp4-w7x_ref_15/exp-n125-s0.716-*
+  - exp4-w7x_ref_15/exp-n125-s0.8-*
+  - exp4-w7x_ref_18/exp-n125-s0.042-*
+  - exp4-w7x_ref_18/exp-n125-s0.211-*
+  - exp4-w7x_ref_18/exp-n125-s0.379-*
+  - exp4-w7x_ref_18/exp-n125-s0.547-*
+  - exp4-w7x_ref_18/exp-n125-s0.716-*
+  - exp4-w7x_ref_18/exp-n125-s0.8-*
+  - exp4-w7x_ref_3/exp-n125-s0.042-*
+  - exp4-w7x_ref_3/exp-n125-s0.211-*
+  - exp4-w7x_ref_3/exp-n125-s0.379-*
+  - exp4-w7x_ref_3/exp-n125-s0.547-*
+  - exp4-w7x_ref_3/exp-n125-s0.716-*
+  - exp4-w7x_ref_3/exp-n125-s0.8-*
+  - exp4-w7x_ref_42/exp-n125-s0.042-*
+  - exp4-w7x_ref_42/exp-n125-s0.211-*
+  - exp4-w7x_ref_42/exp-n125-s0.379-*
+  - exp4-w7x_ref_42/exp-n125-s0.547-*
+  - exp4-w7x_ref_42/exp-n125-s0.716-*
+  - exp4-w7x_ref_42/exp-n125-s0.8-*
+  - exp4-w7x_ref_43/exp-n125-s0.042-*
+  - exp4-w7x_ref_43/exp-n125-s0.211-*
+  - exp4-w7x_ref_43/exp-n125-s0.379-*
+  - exp4-w7x_ref_43/exp-n125-s0.547-*
+  - exp4-w7x_ref_43/exp-n125-s0.716-*
+  - exp4-w7x_ref_43/exp-n125-s0.8-*
+  - exp4-w7x_ref_45/exp-n125-s0.042-*
+  - exp4-w7x_ref_45/exp-n125-s0.211-*
+  - exp4-w7x_ref_45/exp-n125-s0.379-*
+  - exp4-w7x_ref_45/exp-n125-s0.547-*
+  - exp4-w7x_ref_45/exp-n125-s0.716-*
+  - exp4-w7x_ref_45/exp-n125-s0.8-*
+  - exp4-w7x_ref_9/exp-n125-s0.042-*
+  - exp4-w7x_ref_9/exp-n125-s0.211-*
+  - exp4-w7x_ref_9/exp-n125-s0.379-*
+  - exp4-w7x_ref_9/exp-n125-s0.547-*
+  - exp4-w7x_ref_9/exp-n125-s0.716-*
+  - exp4-w7x_ref_9/exp-n125-s0.8-*
+  # uniform sampling: every frame_stride-th saved frame (4 x 0.25 = every unit) in every stage, as aes-XS (no stage keys)
+  restart_glob: gx.gdist.nc.Time_*.nc
+  geom_glob: gx.out.nc.Time_*.nc
+  t_range:
+  - 0.0
+  - 600.0
+  stages_csv: null
+  max_drift: null
+  norm_min_scale: 1.0e-08
+  norm_ref_quantile: 0.5
+  norm_ref_weight: 0.1
+  norm_global: true
+  norm_per_species: true
+  frame_stride: 4
+  split_by: block
+  block_len: 60.0
+  Nm: 4
+  batch_size: 1
+  num_workers: 0
+  Tin: 1
+  rollout_steps: 3
+  target_gap: 0
+  use_ddstore: true
+  ddstore_method: 1
