@@ -76,15 +76,21 @@ Input: gx-output.nc produced by exp-summarize.py --include_dist
 ━━━ Usage ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   # expdir mode — reads raw gx.restart.nc / gx.big.nc directly
-  python compute_moments_and_field.py \
+  python -m stellargx.compute_moments_and_field \
       exp-w7x_ref_3/group1.0/exp-n125-fp1.0-1.0-tp5.0-5.0/ -t 600
+
+  # expdir mode, Campaign #3 — G from the gx.gdist.nc* snapshot nearest to
+  # t=7.25 (m < 4 only, enough for moments/fields/fluxes), references from
+  # the gx.big.nc* entry at that time (--source auto picks gdist here)
+  python -m stellargx.compute_moments_and_field \
+      exp4-w7x_ref_21/exp-n125-s0.042-z0.0-fp0.5-0.5-tp1.0-3.0/ -t 7.25
 
   # produce merged gx-output.nc first (requires --include_dist for G)
   python exp-summarize.py \
       exp-w7x_ref_3/group1.0/exp-n125-fp1.0-1.0-tp5.0-5.0/ --include_dist
 
   # file mode — reads merged gx-output.nc
-  python compute_moments_and_field.py \
+  python -m stellargx.compute_moments_and_field \
       exp-w7x_ref_3/group1.0/exp-n125-fp1.0-1.0-tp5.0-5.0/gx-output.nc -t 600
 """
 
@@ -93,6 +99,7 @@ import configparser
 import glob
 import math
 import os
+import re
 import types
 
 import matplotlib
@@ -207,6 +214,61 @@ def Jfac(l, b):
     return 1.5 * Jflr(l, b) + JflrA(l, b)
 
 
+def heat_flux_parts(G_vals, Phi, Apar, Bpar, kperp2, flux_fac, ky, species, Nl):
+    """
+    Turbulent heat flux summand per species and field, before the (kx, ky, z) sum.
+    Returns (Nspecies, 3, Nz, Nkx, Nky): parts 0/1/2 = ES (Phi) / Apar / Bpar,
+    i.e. HeatFluxES / HeatFluxApar / HeatFluxBpar in gx.out.nc; the sum over
+    parts and (kx, ky, z) is HeatFlux_st.
+
+    Summand at each (kx, ky, z):
+      p_bar  = Σ_l  Jfac(l,b) G[m=0,l] + 1/√2 Jflr(l,b) G[m=2,l]
+      q_bar  = Σ_l  Jfac(l,b) G[m=1,l] + Jflr(l,b) (√1.5 G[m=3,l] + G[m=1,l])
+      qB_bar = Σ_l (Jfac(l,b)+Jfac(l-1,b)) G[m=0,l] + 1/√2 JflrB(l,b) G[m=2,l]
+      Q[s]   = pres_s × Re[conj(i ky Phi) p_bar
+                           - vts_s conj(i ky Apar) q_bar
+                           + tzs_s conj(i ky Bpar) qB_bar] × 2 × flux_fac[z]
+    HeatFlux_st[s] = Σ_{kx,ky,z} Q[s,kx,ky,z]
+
+    The ×2 accounts for the one-sided ky spectrum (reality condition).
+    flux_fac[z] = jacobian[z] / Σ_z' jacobian[z'] grho[z']
+    src/device_funcs.cu:1927, src/diagnostic_classes.cu:255
+    """
+    ky_ = ky[np.newaxis, np.newaxis, :]  # (1, 1, Nky)
+    ff_ = flux_fac[:, np.newaxis, np.newaxis]  # (Nz, 1, 1)
+    ikyPhi = 1j * ky_ * Phi
+    ikyApar = 1j * ky_ * Apar
+    ikyBpar = 1j * ky_ * Bpar
+
+    parts = np.zeros((len(species), 3) + Phi.shape)
+    for s, sp in enumerate(species):
+        z, m, n, T = sp["z"], sp["mass"], sp["dens"], sp["temp"]
+        b_s = kperp2 * T * m / (z * z)
+        pres = n * T  # sp.nt
+        vts = math.sqrt(T / m)  # sp.vt
+        tzs = T / z  # sp.tz
+
+        p_bar = np.zeros_like(Phi)
+        q_bar = np.zeros_like(Phi)
+        qB_bar = np.zeros_like(Phi)
+        for l in range(Nl):
+            Jl = Jflr(l, b_s)
+            JlB = JflrB(l, b_s)
+            Jl_f = Jfac(l, b_s)
+            Jl1_f = Jfac(l - 1, b_s)  # = 0 when l=0 (Jflr(-1,b)=0)
+            G0l, G1l = G_vals[s, 0, l], G_vals[s, 1, l]
+            G2l, G3l = G_vals[s, 2, l], G_vals[s, 3, l]
+            p_bar += Jl_f * G0l + (1 / math.sqrt(2)) * Jl * G2l
+            q_bar += Jl_f * G1l + Jl * (math.sqrt(1.5) * G3l + G1l)
+            qB_bar += (Jl_f + Jl1_f) * G0l + (1 / math.sqrt(2)) * JlB * G2l
+
+        # ES / Apar / Bpar parts (src/device_funcs.cu heat_flux_{ES,Apar,Bpar}_summand)
+        parts[s, 0] = pres * np.real(np.conj(ikyPhi) * p_bar) * 2.0 * ff_
+        parts[s, 1] = -pres * vts * np.real(np.conj(ikyApar) * q_bar) * 2.0 * ff_
+        parts[s, 2] = pres * tzs * np.real(np.conj(ikyBpar) * qB_bar) * 2.0 * ff_
+    return parts
+
+
 def compute_heat_flux_st(G_vals, Phi, Apar, Bpar, kperp2, flux_fac, ky, species, Nl):
     """
     Compute total turbulent heat flux per species, summed over all (kx, ky, z).
@@ -264,6 +326,61 @@ def compute_heat_flux_st(G_vals, Phi, Apar, Bpar, kperp2, flux_fac, ky, species,
         )
         HQ[s] = pres * float(np.sum(summand))
     return HQ
+
+
+def particle_flux_parts(G_vals, Phi, Apar, Bpar, kperp2, flux_fac, ky, species, Nl):
+    """
+    Turbulent particle flux summand per species and field, before the (kx, ky, z)
+    sum. Returns (Nspecies, 3, Nz, Nkx, Nky): parts 0/1/2 = ES / Apar / Bpar
+    (ParticleFluxES / ParticleFluxApar / ParticleFluxBpar in gx.out.nc).
+
+    Structural sibling of compute_heat_flux_st: same field-combination pattern,
+    but using only m=0,1 (density/parallel-flow) moments with the plain Jflr
+    weight, instead of heat flux's Jfac-weighted m=0,1,2,3. Species prefactor is
+    n_s alone (not n_s*T_s), since this is a particle count flux, not an energy flux.
+
+    Summand at each (kx, ky, z):
+      n_bar  = Σ_l  Jflr(l,b)  G[m=0,l]
+      u_bar  = Σ_l  Jflr(l,b)  G[m=1,l]
+      uB_bar = Σ_l  JflrB(l,b) G[m=0,l]
+      Γ[s]   = n_s × Re[conj(i ky Phi) n_bar
+                        - vts_s conj(i ky Apar) u_bar
+                        + tzs_s conj(i ky Bpar) uB_bar] × 2 × flux_fac[z]
+    ParticleFlux_st[s] = Σ_{kx,ky,z} Γ[s,kx,ky,z]
+
+    The ×2 accounts for the one-sided ky spectrum (reality condition).
+    flux_fac[z] = jacobian[z] / Σ_z' jacobian[z'] grho[z']
+    src/device_funcs.cu:1927 (particle_flux_summand), cross-checked against
+    heat_flux_summand (src/device_funcs.cu:1862) in the same file.
+    """
+    ky_ = ky[np.newaxis, np.newaxis, :]  # (1, 1, Nky)
+    ff_ = flux_fac[:, np.newaxis, np.newaxis]  # (Nz, 1, 1)
+    ikyPhi = 1j * ky_ * Phi
+    ikyApar = 1j * ky_ * Apar
+    ikyBpar = 1j * ky_ * Bpar
+
+    parts = np.zeros((len(species), 3) + Phi.shape)
+    for s, sp in enumerate(species):
+        z, m, n, T = sp["z"], sp["mass"], sp["dens"], sp["temp"]
+        b_s = kperp2 * T * m / (z * z)
+        vts = math.sqrt(T / m)  # sp.vt
+        tzs = T / z  # sp.tz
+
+        n_bar = np.zeros_like(Phi)
+        u_bar = np.zeros_like(Phi)
+        uB_bar = np.zeros_like(Phi)
+        for l in range(Nl):
+            Jl = Jflr(l, b_s)
+            JlB = JflrB(l, b_s)
+            G0l, G1l = G_vals[s, 0, l], G_vals[s, 1, l]
+            n_bar += Jl * G0l
+            u_bar += Jl * G1l
+            uB_bar += JlB * G0l
+
+        parts[s, 0] = n * np.real(np.conj(ikyPhi) * n_bar) * 2.0 * ff_
+        parts[s, 1] = -n * vts * np.real(np.conj(ikyApar) * u_bar) * 2.0 * ff_
+        parts[s, 2] = n * tzs * np.real(np.conj(ikyBpar) * uB_bar) * 2.0 * ff_
+    return parts
 
 
 def compute_particle_flux_st(G_vals, Phi, Apar, Bpar, kperp2, flux_fac, ky, species, Nl):
@@ -462,12 +579,80 @@ def _kx_fft_from_sorted(kx_sorted, Nkx_pos, Nkx_neg):
     return np.concatenate([np.arange(Nkx_pos), np.arange(-Nkx_neg, 0)]) / X0
 
 
-def load_from_expdir(expdir, time_str="600"):
+def find_gdist_files(expdir):
+    """G snapshot files (Campaign #3): gx.gdist.nc and gx.gdist.nc.Time_*.nc."""
+    return natsorted(glob.glob(os.path.join(expdir, "gx.gdist.nc*")))
+
+
+def resolve_source(expdir, source="auto"):
+    """'auto' -> 'gdist' if the directory has G snapshot files, else 'restart'."""
+    if source == "auto":
+        return "gdist" if find_gdist_files(expdir) else "restart"
+    return source
+
+
+def load_G_gdist(expdir, t):
+    """Load the G snapshot nearest to time t from gx.gdist.nc*.
+
+    Snapshot files hold G(time, Nspecies, Nm, Nl, Nz, Nkx, Nky, ri) for Hermite
+    m < snapshot_nm only (attribute Nm_total = full Nm), same layout and FFT
+    kx-order as restart files. Everything this script derives from G (moments,
+    fields, heat/particle flux) needs only m <= 3.
+
+    Returns (G_np float64 (Nsp, Nm, Nl, Nz, Nkx, Nky, 2), t_val, file, index, Nm_total).
+    """
+    files = find_gdist_files(expdir)
+    if not files:
+        raise FileNotFoundError(f"No gx.gdist.nc* in {expdir}")
+    best = None  # (|dt|, file, index, time, all times in file)
+    for f in files:
+        with xr.open_dataset(f, engine="netcdf4") as ds:
+            times = ds["time"].values
+        if len(times) == 0:
+            continue
+        i = int(np.argmin(np.abs(times - t)))
+        if best is None or abs(times[i] - t) < best[0]:
+            best = (abs(times[i] - t), f, i, float(times[i]), times)
+    if best is None:
+        raise FileNotFoundError(f"No snapshots in gx.gdist.nc* in {expdir}")
+    dist, f, i, t_val, times = best
+    if len(times) > 1 and dist > 0.5 * float(np.median(np.diff(times))):
+        print(f"  ⚠️  requested t={t} is {dist:.3g} from the nearest snapshot t={t_val:.6f}")
+    with xr.open_dataset(f, engine="netcdf4") as ds:
+        G = ds["G"].isel(time=i)
+        nm_total = int(np.ravel(G.attrs.get("Nm_total", G.sizes["Nm"]))[0])
+        G_np = G.values.astype(np.float64)
+    return G_np, t_val, f, i, nm_total
+
+
+def find_time_in_files(files, group, t):
+    """Return (file, time index, time) of the entry nearest to t over files' {group}/time."""
+    best = None
+    for f in files:
+        with xr.open_dataset(f, group=group, engine="netcdf4") as dg:
+            times = dg["time"].values
+        if len(times) == 0:
+            continue
+        i = int(np.argmin(np.abs(times - t)))
+        if best is None or abs(times[i] - t) < best[0]:
+            best = (abs(times[i] - t), f, i, float(times[i]))
+    if best is None:
+        raise FileNotFoundError(f"No time entries in {files}")
+    return best[1], best[2], best[3]
+
+
+def load_from_expdir(expdir, time_str="600", source="auto"):
     """Load from raw GX output files in an experiment directory.
 
-    Selects restart and big files via glob "…Time_{time_str}.*" (expected unique).
+    source='restart': G from gx.restart.nc.Time_{time_str}.* and references from
+    the last entry of gx.big.nc.Time_{time_str}.* (files selected by glob,
+    expected unique) -- Campaigns #1/#2.
+    source='gdist': G from the gx.gdist.nc* snapshot nearest to float(time_str)
+    and references from the gx.big.nc* entry at that time -- Campaign #3.
+    source='auto' (default): 'gdist' if gx.gdist.nc* exist, else 'restart'.
     """
     d = types.SimpleNamespace()
+    d.source = resolve_source(expdir, source)
 
     def _pick(stem):
         """Return a single file matching {stem}.Time_{time_str}.*"""
@@ -500,19 +685,27 @@ def load_from_expdir(expdir, time_str="600"):
 
     geo_path = os.path.join(expdir, eval(cfg["Geometry"]["geo_file"]))
 
-    # ── G from restart file ────────────────────────────────────────────────
-    restart_file = _pick("gx.restart.nc")
-    print(f"  🧬 restart : {os.path.basename(restart_file)}")
-    with xr.open_dataset(restart_file) as ds_r:
-        G = ds_r["G"]
-        d.Nsp = G.sizes["Nspecies"]
-        d.Nm = G.sizes["Nm"]
-        d.Nl = G.sizes["Nl"]
-        d.Nz = G.sizes["Nz"]
-        d.Nkx = G.sizes["Nkx"]
-        d.Nky = G.sizes["Nky"]
-        # Restart files store G in FFT kx order — no ifftshift needed
-        d.G_np = G.values.astype(np.float64)  # (Nsp, Nm, Nl, Nz, Nkx, Nky, 2)
+    if d.source == "gdist":
+        # ── G from snapshot file (Campaign #3) ─────────────────────────────
+        d.G_np, d.t_val, gdist_file, gdist_idx, d.Nm_total = load_G_gdist(expdir, float(time_str))
+        d.Nsp, d.Nm, d.Nl, d.Nz, d.Nkx, d.Nky, _ = d.G_np.shape
+        print(f"  🧬 gdist   : {os.path.basename(gdist_file)} [index {gdist_idx}]  "
+              f"t={d.t_val:.6f}  Nm={d.Nm} of {d.Nm_total}")
+    else:
+        # ── G from restart file ────────────────────────────────────────────────
+        restart_file = _pick("gx.restart.nc")
+        print(f"  🧬 restart : {os.path.basename(restart_file)}")
+        with xr.open_dataset(restart_file) as ds_r:
+            G = ds_r["G"]
+            d.Nsp = G.sizes["Nspecies"]
+            d.Nm = G.sizes["Nm"]
+            d.Nl = G.sizes["Nl"]
+            d.Nz = G.sizes["Nz"]
+            d.Nkx = G.sizes["Nkx"]
+            d.Nky = G.sizes["Nky"]
+            # Restart files store G in FFT kx order — no ifftshift needed
+            d.G_np = G.values.astype(np.float64)  # (Nsp, Nm, Nl, Nz, Nkx, Nky, 2)
+        d.Nm_total = d.Nm
 
     d.G_vals = d.G_np[..., 0] + 1j * d.G_np[..., 1]
     d.Nkx_pos = (d.Nkx + 1) // 2
@@ -544,25 +737,39 @@ def load_from_expdir(expdir, time_str="600"):
     d.kperp2 = compute_kperp2(d.kx_fft, d.ky, d.gds2, d.gds21, d.gds22, d.bmag, d.shat)
 
     # ── References + geometry from gx.big.nc ──────────────────────────────
-    big_file = _pick("gx.big.nc")
-    print(f"  📊 big     : {os.path.basename(big_file)}")
+    if d.source == "gdist":
+        big_files = natsorted(glob.glob(os.path.join(expdir, "gx.big.nc*")))
+        big_file, big_tidx, big_t = find_time_in_files(big_files, "Grids", d.t_val)
+        print(f"  📊 big     : {os.path.basename(big_file)} [index {big_tidx}]  t={big_t:.6f}")
+        # gx.big is written only at checkpoints in Campaign #3 (every restart_interval)
+        d.has_refs = abs(big_t - d.t_val) < 1e-3
+        if not d.has_refs:
+            ckpt = [re.search(r"Time_([0-9.]+)\.nc$", f) for f in big_files]
+            ckpt = ", ".join(f"{float(m.group(1)):g}" for m in ckpt if m)
+            print(f"  ❌ ERROR: no gx.big entry at t={d.t_val:.6f} (nearest t={big_t:.6f}); "
+                  f"moment and field comparisons skipped. gx.big exists only at checkpoints: t = {ckpt}")
+    else:
+        big_file = _pick("gx.big.nc")
+        big_tidx = -1
+        d.has_refs = True
+        print(f"  📊 big     : {os.path.basename(big_file)}")
 
-    with xr.open_dataset(big_file, group="Grids", engine="netcdf4") as bg_grids:
-        _big_times = bg_grids["time"].values.flat
-        d.t_val = float(_big_times[-1])
-        print(f"  🕐 big times : {list(_big_times)}")
+        with xr.open_dataset(big_file, group="Grids", engine="netcdf4") as bg_grids:
+            _big_times = bg_grids["time"].values.flat
+            d.t_val = float(_big_times[-1])
+            print(f"  🕐 big times : {list(_big_times)}")
 
     with xr.open_dataset(big_file, group="Geometry", engine="netcdf4") as bg:
         d.jacob = bg["jacobian"].values[: d.Nz]
         d.grho_geo = bg["grho"].values[: d.Nz]
 
+    d.moment_refs, d.field_refs = {}, {}
     with xr.open_dataset(big_file, group="Diagnostics", engine="netcdf4") as bd:
 
         def _drop_time(da):
-            return da.isel(time=-1) if "time" in da.dims else da
+            return da.isel(time=big_tidx) if "time" in da.dims else da
 
-        d.moment_refs = {}
-        for name, _, _, _, nc_k, nc_xy in MOMENTS:
+        for name, _, _, _, nc_k, nc_xy in (MOMENTS if d.has_refs else []):
             mk = _drop_time(bd[nc_k])
             mk = mk.isel(ri=0).values + 1j * mk.isel(ri=1).values  # (s, ky, kx, theta)
             mk = mk.transpose(0, 3, 2, 1)  # (s, theta, kx, ky)
@@ -571,8 +778,7 @@ def load_from_expdir(expdir, time_str="600"):
             )  # (s, y, x, theta)
             d.moment_refs[name] = (mk, xy)
 
-        d.field_refs = {}
-        for fname in ("Phi", "Apar", "Bpar"):
+        for fname in ("Phi", "Apar", "Bpar") if d.has_refs else []:
             fv = _drop_time(bd[fname])
             d.field_refs[fname] = (
                 fv.isel(ri=0).values + 1j * fv.isel(ri=1).values
@@ -711,11 +917,20 @@ if __name__ == "__main__":
         metavar="SIGMA",
         help="add Gaussian noise with std=SIGMA to G before computing (default: no noise)",
     )
+    parser.add_argument(
+        "--source",
+        choices=["auto", "gdist", "restart"],
+        default="auto",
+        help="expdir mode: where G comes from -- 'gdist' (gx.gdist.nc* snapshots, "
+        "Campaign #3; -t is a time, nearest snapshot used), 'restart' "
+        "(gx.restart.nc.Time_<t>.*, Campaigns #1/#2), or 'auto' (default: gdist "
+        "if gx.gdist.nc* exist, else restart)",
+    )
     args = parser.parse_args()
 
     if os.path.isdir(args.input):
         print(f"📂 expdir mode: {args.input}")
-        d = load_from_expdir(args.input, time_str=args.time)
+        d = load_from_expdir(args.input, time_str=args.time, source=args.source)
         ref_src = "raw files"
     else:
         print(f"📄 file mode: {args.input}")
@@ -763,10 +978,14 @@ if __name__ == "__main__":
             f"mean={g_abs.mean():.3e}  std={g_abs.std():.3e}"
         )
 
+    has_refs = getattr(d, "has_refs", True)
+
     # ━━━ Moments ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     print("\n🌡️  ═══ Moments ═══")
     moment_results = {}
-    for name, m, l, scale, nc_k, nc_xy in MOMENTS:
+    if not has_refs:
+        print("  ⏭️  skipped: no gx.big reference at this time")
+    for name, m, l, scale, nc_k, nc_xy in MOMENTS if has_refs else []:
         mom_k = extract_moment(G_np, m, l, scale)
         mom_xy = moment_to_xy(mom_k, Nx, Ny, Nkx_pos, Nkx_neg)
         ref_k, ref_xy = d.moment_refs[name]
@@ -779,12 +998,15 @@ if __name__ == "__main__":
     Phi, Apar, Bpar = field_solve(
         G_vals, kperp2, bmag, species, beta, Nl, fphi, fapar, fbpar
     )
-    Phi_ref = d.field_refs["Phi"]
-    Apar_ref = d.field_refs["Apar"]
-    Bpar_ref = d.field_refs["Bpar"]
-    Phi_t = check_field("Phi", Phi, Phi_ref)
-    Apar_t = check_field("Apar", Apar, Apar_ref)
-    Bpar_t = check_field("Bpar", Bpar, Bpar_ref)
+    if has_refs:
+        Phi_ref = d.field_refs["Phi"]
+        Apar_ref = d.field_refs["Apar"]
+        Bpar_ref = d.field_refs["Bpar"]
+        Phi_t = check_field("Phi", Phi, Phi_ref)
+        Apar_t = check_field("Apar", Apar, Apar_ref)
+        Bpar_t = check_field("Bpar", Bpar, Bpar_ref)
+    else:
+        print("  ⏭️  skipped: no gx.big reference at this time (fields solved for the heat flux below)")
 
     # ━━━ Heat Flux ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     print("\n🔥 ═══ Heat Flux ═══")
@@ -804,71 +1026,73 @@ if __name__ == "__main__":
     # ━━━ Plots ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     n_mom = len(MOMENTS)
 
-    # Moment k-space
-    fig, axes = plt.subplots(n_mom, 2 * Nsp, figsize=(6 * Nsp * 2, 4 * n_mom))
-    fig.suptitle(f"|Moment| in (kx, ky) at iz={iz}", fontsize=13)
-    for row, (name, *_) in enumerate(MOMENTS):
-        mom_k, _, ref_k, _ = moment_results[name]
-        shifted = np.fft.fftshift(mom_k, axes=2)
-        for is_ in range(Nsp):
-            for col, (arr, label) in enumerate(
-                [(shifted[is_, iz], "from G"), (ref_k[is_, iz], ref_src)]
-            ):
-                ax = axes[row, is_ * 2 + col]
-                im = ax.imshow(np.abs(arr).T, origin="lower", aspect="auto")
-                ax.set_title(f"|{name}| {species_labels[is_]} — {label}")
+    # Moment / field comparison plots need the gx.big reference
+    if has_refs:
+        # Moment k-space
+        fig, axes = plt.subplots(n_mom, 2 * Nsp, figsize=(6 * Nsp * 2, 4 * n_mom))
+        fig.suptitle(f"|Moment| in (kx, ky) at iz={iz}", fontsize=13)
+        for row, (name, *_) in enumerate(MOMENTS):
+            mom_k, _, ref_k, _ = moment_results[name]
+            shifted = np.fft.fftshift(mom_k, axes=2)
+            for is_ in range(Nsp):
+                for col, (arr, label) in enumerate(
+                    [(shifted[is_, iz], "from G"), (ref_k[is_, iz], ref_src)]
+                ):
+                    ax = axes[row, is_ * 2 + col]
+                    im = ax.imshow(np.abs(arr).T, origin="lower", aspect="auto")
+                    ax.set_title(f"|{name}| {species_labels[is_]} — {label}")
+                    ax.set_xlabel("kx")
+                    ax.set_ylabel("ky")
+                    plt.colorbar(im, ax=ax)
+        plt.tight_layout()
+        plt.savefig("moments_kspace_comparison.png", dpi=120)
+        print("\n💾 Saved: moments_kspace_comparison.png")
+
+        # Moment real-space (XY) — only when XY diagnostics are available
+        if has_xy:
+            fig, axes = plt.subplots(n_mom, 2 * Nsp, figsize=(6 * Nsp * 2, 4 * n_mom))
+            fig.suptitle(f"Moment real-space (XY) at iz={iz}", fontsize=13)
+            for row, (name, *_) in enumerate(MOMENTS):
+                _, mom_xy, _, ref_xy = moment_results[name]
+                if ref_xy is None:
+                    continue
+                for is_ in range(Nsp):
+                    ours = mom_xy[is_, iz, :, :].T  # (Nx, Ny).T → (Ny, Nx)
+                    ref = ref_xy[is_, :, :, iz]  # (Ny, Nx)
+                    vmax = max(np.abs(ours).max(), np.abs(ref).max())
+                    kw = dict(
+                        origin="lower", aspect="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax
+                    )
+                    for col, (arr, label) in enumerate([(ours, "from G"), (ref, ref_src)]):
+                        ax = axes[row, is_ * 2 + col]
+                        im = ax.imshow(arr, **kw)
+                        ax.set_title(f"{name}XY {species_labels[is_]} — {label}")
+                        ax.set_xlabel("x")
+                        ax.set_ylabel("y")
+                        plt.colorbar(im, ax=ax)
+            plt.tight_layout()
+            plt.savefig("moments_xy_comparison.png", dpi=120)
+            print("💾 Saved: moments_xy_comparison.png")
+
+        # Field k-space
+        FIELD_ITEMS = [
+            ("Phi", Phi_t, Phi_ref),
+            ("Apar", Apar_t, Apar_ref),
+            ("Bpar", Bpar_t, Bpar_ref),
+        ]
+        fig, axes = plt.subplots(len(FIELD_ITEMS), 2, figsize=(12, 4 * len(FIELD_ITEMS)))
+        fig.suptitle(f"|Field| in (kx, ky) at iz={iz}", fontsize=13)
+        for row, (name, ours_t, ref) in enumerate(FIELD_ITEMS):
+            for col, (arr, label) in enumerate([(ours_t, "from G"), (ref, ref_src)]):
+                ax = axes[row, col]
+                im = ax.imshow(np.abs(arr[:, :, iz]).T, origin="lower", aspect="auto")
+                ax.set_title(f"|{name}| — {label}")
                 ax.set_xlabel("kx")
                 ax.set_ylabel("ky")
                 plt.colorbar(im, ax=ax)
-    plt.tight_layout()
-    plt.savefig("moments_kspace_comparison.png", dpi=120)
-    print("\n💾 Saved: moments_kspace_comparison.png")
-
-    # Moment real-space (XY) — only when XY diagnostics are available
-    if has_xy:
-        fig, axes = plt.subplots(n_mom, 2 * Nsp, figsize=(6 * Nsp * 2, 4 * n_mom))
-        fig.suptitle(f"Moment real-space (XY) at iz={iz}", fontsize=13)
-        for row, (name, *_) in enumerate(MOMENTS):
-            _, mom_xy, _, ref_xy = moment_results[name]
-            if ref_xy is None:
-                continue
-            for is_ in range(Nsp):
-                ours = mom_xy[is_, iz, :, :].T  # (Nx, Ny).T → (Ny, Nx)
-                ref = ref_xy[is_, :, :, iz]  # (Ny, Nx)
-                vmax = max(np.abs(ours).max(), np.abs(ref).max())
-                kw = dict(
-                    origin="lower", aspect="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax
-                )
-                for col, (arr, label) in enumerate([(ours, "from G"), (ref, ref_src)]):
-                    ax = axes[row, is_ * 2 + col]
-                    im = ax.imshow(arr, **kw)
-                    ax.set_title(f"{name}XY {species_labels[is_]} — {label}")
-                    ax.set_xlabel("x")
-                    ax.set_ylabel("y")
-                    plt.colorbar(im, ax=ax)
         plt.tight_layout()
-        plt.savefig("moments_xy_comparison.png", dpi=120)
-        print("💾 Saved: moments_xy_comparison.png")
-
-    # Field k-space
-    FIELD_ITEMS = [
-        ("Phi", Phi_t, Phi_ref),
-        ("Apar", Apar_t, Apar_ref),
-        ("Bpar", Bpar_t, Bpar_ref),
-    ]
-    fig, axes = plt.subplots(len(FIELD_ITEMS), 2, figsize=(12, 4 * len(FIELD_ITEMS)))
-    fig.suptitle(f"|Field| in (kx, ky) at iz={iz}", fontsize=13)
-    for row, (name, ours_t, ref) in enumerate(FIELD_ITEMS):
-        for col, (arr, label) in enumerate([(ours_t, "from G"), (ref, ref_src)]):
-            ax = axes[row, col]
-            im = ax.imshow(np.abs(arr[:, :, iz]).T, origin="lower", aspect="auto")
-            ax.set_title(f"|{name}| — {label}")
-            ax.set_xlabel("kx")
-            ax.set_ylabel("ky")
-            plt.colorbar(im, ax=ax)
-    plt.tight_layout()
-    plt.savefig("fields_kspace_comparison.png", dpi=120)
-    print("💾 Saved: fields_kspace_comparison.png")
+        plt.savefig("fields_kspace_comparison.png", dpi=120)
+        print("💾 Saved: fields_kspace_comparison.png")
 
     # Heat flux time series
     fig, axes = plt.subplots(1, Nsp, figsize=(6 * Nsp, 4))
